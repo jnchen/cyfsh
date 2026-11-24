@@ -1,0 +1,15 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.sideport/
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+Thumbs.db
+coverage/
+.env
+.env.*
+!.env.example
+.ce-worktrees/
+.guest-worktrees/
