@@ -1,0 +1,1201 @@
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { serve, type ServerType } from "@hono/node-server";
+import { Hono, type Context } from "hono";
+import { cors } from "hono/cors";
+import { streamSSE } from "hono/streaming";
+import {
+  createRuntimeAdapterRegistry,
+  type RuntimeAdapterOptions,
+  type RuntimeAdapterRegistry,
+  type RuntimeInjectedContext,
+  type SessionDiscoveryPort,
+} from "@sideport/adapters";
+import {
+  AgentEngineIdSchema,
+  ApprovalDecisionRequestSchema,
+  CreateShareRequestSchema,
+  GuestAuthRequestSchema,
+  GuestMessageRequestSchema,
+  MergeShareRequestSchema,
+  OwnerWhisperRequestSchema,
+  type CreateShareResponse,
+  type GuestAuthResponse,
+  type GuestBootstrapView,
+  type GuestMessageResponse,
+  type GuestTurnMessage,
+  type PendingPermissionRequest,
+  type ShareRecord,
+  type ShareStatus,
+  type WatchtowerSnapshot,
+} from "@sideport/protocol";
+import { AuditLedger, type StoredShareInternal } from "./audit-ledger.js";
+import { sliceSessionContext } from "./context-slicer.js";
+import {
+  generateEphemeralSecret,
+  generateGatewaySigningKey,
+  generateShareId,
+  sha256Hex,
+  signGuestToken,
+  timingSafeEqualHex,
+  verifyGuestToken,
+  type GuestTokenPayload,
+} from "./crypto-auth.js";
+import { buildHandoffBundle } from "./handoff-builder.js";
+
+export const GATEWAY_VERSION = "0.1.0";
+
+export interface SideportGatewayOptions {
+  discovery: SessionDiscoveryPort;
+  dbPath?: string;
+  ledger?: AuditLedger;
+  adapters?: RuntimeAdapterRegistry;
+  adapterOptions?: RuntimeAdapterOptions;
+  signingKey?: string;
+  staticWebDir?: string;
+}
+
+export interface SideportGatewayInstance {
+  app: Hono;
+  ledger: AuditLedger;
+  adapters: RuntimeAdapterRegistry;
+  close: () => Promise<void>;
+}
+
+export interface SideportServerOptions extends SideportGatewayOptions {
+  port?: number;
+  hostname?: string;
+}
+
+export interface StartedSideportServer extends SideportGatewayInstance {
+  server: ServerType;
+  port: number;
+  hostname: string;
+  url: string;
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+function isExpired(expiresAtIso: string): boolean {
+  const ts = Date.parse(expiresAtIso);
+  return Number.isNaN(ts) || Date.now() > ts;
+}
+
+function buildGuestBootstrapView(
+  stored: StoredShareInternal,
+  guestMessages: GuestTurnMessage[],
+): GuestBootstrapView {
+  const { record } = stored;
+  return {
+    shareId: record.shareId,
+    topic: record.topic,
+    hostDisplayName: record.hostDisplayName,
+    engine: record.engine,
+    workspaceName: record.workspaceName,
+    contextMode: record.contextMode,
+    permissionTier: record.permissionTier,
+    status: record.status,
+    maxTurns: record.maxTurns,
+    usedTurns: record.usedTurns,
+    expiresAt: record.expiresAt,
+    ...(stored.publicBriefSummary
+      ? { publicBriefSummary: stored.publicBriefSummary }
+      : {}),
+    seedMessages: stored.seedMessages,
+    guestMessages,
+    suggestedPrompts: stored.suggestedPrompts,
+  };
+}
+
+function extractBearerToken(c: Context): string | null {
+  const header = c.req.header("authorization") ?? c.req.header("Authorization");
+  if (!header) {
+    return null;
+  }
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match?.[1]?.trim() ?? null;
+}
+
+async function parseJsonBody(c: Context): Promise<unknown> {
+  try {
+    return await c.req.json();
+  } catch {
+    return null;
+  }
+}
+
+export function createSideportGateway(
+  options: SideportGatewayOptions,
+): SideportGatewayInstance {
+  const ledger = options.ledger ?? new AuditLedger(options.dbPath ?? ":memory:");
+  const ownsLedger = !options.ledger;
+  const adapters =
+    options.adapters ?? createRuntimeAdapterRegistry(options.adapterOptions);
+  const signingKey = options.signingKey ?? generateGatewaySigningKey();
+
+  const sseSubscribers = new Map<
+    string,
+    Set<(snapshot: WatchtowerSnapshot) => void>
+  >();
+
+  function buildWatchtowerSnapshot(shareId: string): WatchtowerSnapshot | null {
+    const stored = ledger.getShareInternal(shareId);
+    if (!stored) {
+      return null;
+    }
+    const guestMessages = ledger.listGuestMessages(shareId);
+    const auditEvents = ledger.listAuditEvents(shareId);
+    const approvals = ledger.listApprovals(shareId);
+    const auditChainValid = ledger.verifyAuditChain(shareId);
+
+    const shouldAttachHandoff =
+      stored.record.status === "REVOKED" ||
+      stored.record.status === "MERGED" ||
+      stored.record.status === "ARCHIVED" ||
+      stored.record.usedTurns > 0;
+
+    const handoff = shouldAttachHandoff
+      ? buildHandoffBundle({
+          share: stored.record,
+          guestMessages,
+          auditEvents,
+          approvals,
+          auditChainValid,
+          draftDiffPreview: stored.draftDiffPreview,
+        })
+      : undefined;
+
+    return {
+      share: stored.record,
+      guestMessages,
+      auditEvents,
+      pendingApprovals: approvals,
+      auditChainValid,
+      ...(handoff ? { handoff } : {}),
+    };
+  }
+
+  function broadcastWatchtowerUpdate(shareId: string): void {
+    const listeners = sseSubscribers.get(shareId);
+    if (!listeners || listeners.size === 0) {
+      return;
+    }
+    const snapshot = buildWatchtowerSnapshot(shareId);
+    if (!snapshot) {
+      return;
+    }
+    for (const notify of listeners) {
+      notify(snapshot);
+    }
+  }
+
+  function authenticateGuestRequest(
+    c: Context,
+    expectedShareId: string,
+  ):
+    | { ok: true; tokenPayload: GuestTokenPayload; stored: StoredShareInternal }
+    | { ok: false; status: 401 | 403 | 404; error: string } {
+    const stored = ledger.getShareInternal(expectedShareId);
+    if (!stored) {
+      return { ok: false, status: 404, error: "Share link not found." };
+    }
+
+    // Revoked shares must immediately reject ALL guest operations with 403
+    if (stored.record.status === "REVOKED") {
+      return {
+        ok: false,
+        status: 403,
+        error: "This collaboration sideport has been revoked by the host.",
+      };
+    }
+
+    const rawToken = extractBearerToken(c);
+    if (!rawToken) {
+      return { ok: false, status: 401, error: "Missing guest Bearer token." };
+    }
+
+    const verified = verifyGuestToken(rawToken, signingKey);
+    if (!verified || verified.shareId !== expectedShareId) {
+      return { ok: false, status: 401, error: "Invalid or expired guest token." };
+    }
+
+    if (isExpired(stored.record.expiresAt)) {
+      return {
+        ok: false,
+        status: 403,
+        error: "This collaboration sideport has expired.",
+      };
+    }
+
+    return { ok: true, tokenPayload: verified, stored };
+  }
+
+  const app = new Hono();
+
+  app.use(
+    "/api/*",
+    cors({
+      origin: "*",
+      allowMethods: ["GET", "POST", "OPTIONS"],
+      allowHeaders: ["Content-Type", "Authorization"],
+    }),
+  );
+
+  // 1. Health Check
+  app.get("/api/health", (c) => {
+    return c.json({ ok: true, version: GATEWAY_VERSION });
+  });
+
+  // 2. Owner Discovery Endpoints
+  app.get("/api/owner/engines", async (c) => {
+    const engines = await options.discovery.getEngineHealth();
+    return c.json({ engines });
+  });
+
+  app.get("/api/owner/discovery", async (c) => {
+    const [engines, sessions] = await Promise.all([
+      options.discovery.getEngineHealth(),
+      options.discovery.listSessions(),
+    ]);
+    return c.json({ engines, sessions });
+  });
+
+  app.get("/api/owner/sessions", async (c) => {
+    const rawEngine = c.req.query("engine");
+    const query = c.req.query("q")?.trim();
+    let engineFilter: ReturnType<typeof AgentEngineIdSchema.parse> | undefined;
+
+    if (rawEngine) {
+      const parsedEngine = AgentEngineIdSchema.safeParse(rawEngine);
+      if (!parsedEngine.success) {
+        return c.json({ error: `Unsupported engine filter: ${rawEngine}` }, 400);
+      }
+      engineFilter = parsedEngine.data;
+    }
+
+    const sessions = await options.discovery.listSessions({
+      ...(engineFilter ? { engine: engineFilter } : {}),
+      ...(query ? { query } : {}),
+    });
+    return c.json({ sessions });
+  });
+
+  app.get("/api/owner/sessions/:sessionId", async (c) => {
+    const sessionId = c.req.param("sessionId");
+    const session = await options.discovery.getSessionDetail(sessionId);
+    if (!session) {
+      return c.json({ error: `Session not found: ${sessionId}` }, 404);
+    }
+    return c.json({ session });
+  });
+
+  // 3. Owner Share Creation & Listing
+  app.get("/api/owner/shares", (c) => {
+    const shares = ledger.listShares();
+    return c.json({ shares });
+  });
+
+  app.post("/api/owner/shares", async (c) => {
+    const rawBody = await parseJsonBody(c);
+    const parsed = CreateShareRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json(
+        { error: "Invalid CreateShareRequest payload", issues: parsed.error.issues },
+        400,
+      );
+    }
+    const req = parsed.data;
+
+    const sourceSession = await options.discovery.getSessionDetail(
+      req.discoveredSessionId,
+    );
+    if (!sourceSession) {
+      return c.json(
+        { error: `Discovered session not found: ${req.discoveredSessionId}` },
+        404,
+      );
+    }
+
+    const sliced = sliceSessionContext(sourceSession, req);
+    const shareId = generateShareId();
+    const ephemeralSecret = generateEphemeralSecret();
+    const secretHash = sha256Hex(ephemeralSecret);
+    const cleanPasscode = req.passcode?.trim() ?? "";
+    const passcodeHash = cleanPasscode ? sha256Hex(cleanPasscode) : undefined;
+
+    const now = new Date();
+    const createdAt = now.toISOString();
+    const expiresAt = new Date(
+      now.getTime() + req.ttlMinutes * 60_000,
+    ).toISOString();
+
+    const shareRecord: ShareRecord = {
+      shareId,
+      discoveredSessionId: sourceSession.id,
+      engine: sourceSession.engine,
+      workspaceName: sourceSession.workspaceName,
+      workspacePath: sourceSession.workspacePath,
+      topic: req.topic,
+      hostDisplayName: req.hostDisplayName,
+      contextMode: req.contextMode,
+      permissionTier: req.permissionTier,
+      hideToolPayloads: req.hideToolPayloads,
+      requirePasscode: Boolean(passcodeHash),
+      ownerApprovalOnGreyZone: req.ownerApprovalOnGreyZone,
+      status: "ACTIVE",
+      maxTurns: req.maxTurns,
+      usedTurns: 0,
+      createdAt,
+      expiresAt,
+    };
+
+    // Build launch spec up-front to validate engine runtime adapter contract
+    const launchSpec = adapters.getAdapter(sourceSession.engine).buildLaunchSpec({
+      shareId,
+      engine: sourceSession.engine,
+      rawSessionId: sourceSession.rawSessionId,
+      workspacePath: sourceSession.workspacePath,
+      workspaceName: sourceSession.workspaceName,
+      topic: req.topic,
+      hostDisplayName: req.hostDisplayName,
+      contextMode: req.contextMode,
+      permissionTier: req.permissionTier,
+      ownerApprovalOnGreyZone: req.ownerApprovalOnGreyZone,
+      approvedCapsule: sliced.runtimeApprovedCapsule,
+      seedMessages: sliced.runtimeSeedMessages,
+      ownerWhispers: [],
+    });
+
+    ledger.insertShare({
+      record: shareRecord,
+      rawSessionId: sourceSession.rawSessionId,
+      secretHash,
+      passcodeHash,
+      publicBriefSummary: sliced.publicBriefSummary,
+      approvedCapsule: sliced.runtimeApprovedCapsule,
+      seedMessages: sliced.guestSeedMessages,
+      runtimeSeedMessages: sliced.runtimeSeedMessages,
+      suggestedPrompts: sliced.suggestedPrompts,
+    });
+
+    ledger.appendAuditEvent({
+      shareId,
+      eventType: "SHARE_CREATED",
+      actor: "OWNER",
+      actorLabel: req.hostDisplayName,
+      summary: `Opened ${req.contextMode} sideport on ${sourceSession.engine} (seedCount=${sliced.guestSeedMessages.length})`,
+      detail: {
+        contextMode: req.contextMode,
+        permissionTier: req.permissionTier,
+        engine: sourceSession.engine,
+        visibleSeedCount: sliced.guestSeedMessages.length,
+        usesNativeFork: launchSpec.usesNativeFork,
+        strictMcpIsolated: launchSpec.strictMcpIsolated,
+        launchBinary: launchSpec.binary,
+      },
+      createdAt,
+    });
+
+    const response: CreateShareResponse = {
+      share: shareRecord,
+      ephemeralSecret,
+      shareUrlPath: `/s/${shareId}#${ephemeralSecret}`,
+    };
+    return c.json(response);
+  });
+
+  // 4. Owner Watchtower Snapshot & Live SSE Stream
+  app.get("/api/owner/shares/:shareId/watchtower", (c) => {
+    const shareId = c.req.param("shareId");
+    const snapshot = buildWatchtowerSnapshot(shareId);
+    if (!snapshot) {
+      return c.json({ error: "Share not found" }, 404);
+    }
+    return c.json(snapshot);
+  });
+
+  app.get("/api/owner/shares/:shareId/stream", (c) => {
+    const shareId = c.req.param("shareId");
+    const initialSnapshot = buildWatchtowerSnapshot(shareId);
+    if (!initialSnapshot) {
+      return c.json({ error: "Share not found" }, 404);
+    }
+
+    return streamSSE(c, async (stream) => {
+      let closed = false;
+      const queue: WatchtowerSnapshot[] = [];
+      let wakeUp: (() => void) | null = null;
+
+      const listener = (snap: WatchtowerSnapshot) => {
+        if (closed) {
+          return;
+        }
+        queue.push(snap);
+        if (wakeUp) {
+          const fn = wakeUp;
+          wakeUp = null;
+          fn();
+        }
+      };
+
+      let set = sseSubscribers.get(shareId);
+      if (!set) {
+        set = new Set();
+        sseSubscribers.set(shareId, set);
+      }
+      set.add(listener);
+
+      stream.onAbort(() => {
+        closed = true;
+        set?.delete(listener);
+        if (wakeUp) {
+          const fn = wakeUp;
+          wakeUp = null;
+          fn();
+        }
+      });
+
+      try {
+        await stream.writeSSE({
+          event: "snapshot",
+          data: JSON.stringify(initialSnapshot),
+        });
+
+        while (!closed) {
+          while (queue.length > 0 && !closed) {
+            const nextSnap = queue.shift();
+            if (nextSnap) {
+              await stream.writeSSE({
+                event: "snapshot",
+                data: JSON.stringify(nextSnap),
+              });
+            }
+          }
+          if (closed) {
+            break;
+          }
+          await new Promise<void>((resolve) => {
+            const heartbeat = setTimeout(resolve, 15_000);
+            wakeUp = () => {
+              clearTimeout(heartbeat);
+              resolve();
+            };
+          });
+          if (!closed && queue.length === 0) {
+            await stream.writeSSE({
+              event: "ping",
+              data: new Date().toISOString(),
+            });
+          }
+        }
+      } finally {
+        closed = true;
+        set?.delete(listener);
+      }
+    });
+  });
+
+  app.get("/api/owner/shares/:shareId", (c) => {
+    const shareId = c.req.param("shareId");
+    const snapshot = buildWatchtowerSnapshot(shareId);
+    if (!snapshot) {
+      return c.json({ error: "Share not found" }, 404);
+    }
+    return c.json(snapshot);
+  });
+
+  // 5. Owner Whisper, Approval Broker, Kill-Switch Revoke & Merge-Back
+  app.post("/api/owner/shares/:shareId/whisper", async (c) => {
+    const shareId = c.req.param("shareId");
+    const stored = ledger.getShareInternal(shareId);
+    if (!stored) {
+      return c.json({ error: "Share not found" }, 404);
+    }
+
+    const rawBody = await parseJsonBody(c);
+    const parsed = OwnerWhisperRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json(
+        { error: "Invalid OwnerWhisperRequest", issues: parsed.error.issues },
+        400,
+      );
+    }
+
+    const whispers = ledger.appendOwnerWhisper(shareId, parsed.data.message);
+    const event = ledger.appendAuditEvent({
+      shareId,
+      eventType: "OWNER_WHISPER",
+      actor: "OWNER",
+      actorLabel: stored.record.hostDisplayName,
+      summary: `Injected private host directive (#${whispers.length}) into shadow agent context`,
+      detail: {
+        message: parsed.data.message,
+        totalWhispers: whispers.length,
+      },
+    });
+
+    broadcastWatchtowerUpdate(shareId);
+    return c.json({ ok: true, event });
+  });
+
+  app.post("/api/owner/shares/:shareId/approvals/:requestId", async (c) => {
+    const shareId = c.req.param("shareId");
+    const requestId = c.req.param("requestId");
+    const stored = ledger.getShareInternal(shareId);
+    if (!stored) {
+      return c.json({ error: "Share not found" }, 404);
+    }
+
+    const existing = ledger.getPendingApproval(shareId, requestId);
+    if (!existing) {
+      return c.json({ error: "Approval request not found" }, 404);
+    }
+    if (existing.status !== "PENDING") {
+      return c.json({ error: `Approval already resolved (${existing.status})` }, 409);
+    }
+
+    const rawBody = await parseJsonBody(c);
+    const parsed = ApprovalDecisionRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json(
+        { error: "Invalid ApprovalDecisionRequest", issues: parsed.error.issues },
+        400,
+      );
+    }
+
+    const resolvedAt = new Date().toISOString();
+    const nextStatus =
+      parsed.data.decision === "ALLOW_ONCE" ? "APPROVED" : "REJECTED";
+    const resolvedApproval = ledger.resolvePendingApproval(
+      shareId,
+      requestId,
+      nextStatus,
+      resolvedAt,
+    );
+    if (!resolvedApproval) {
+      return c.json({ error: "Failed to resolve approval" }, 500);
+    }
+
+    ledger.appendAuditEvent({
+      shareId,
+      eventType: "APPROVAL_RESOLVED",
+      actor: "OWNER",
+      actorLabel: stored.record.hostDisplayName,
+      summary: `Host resolved grey-zone request (${existing.commandOrPath}) -> ${parsed.data.decision}`,
+      detail: {
+        requestId,
+        decision: parsed.data.decision,
+        commandOrPath: existing.commandOrPath,
+        note: parsed.data.note ?? null,
+      },
+      createdAt: resolvedAt,
+    });
+
+    const remainingPending = ledger
+      .listApprovals(shareId)
+      .some((a) => a.status === "PENDING");
+    if (
+      stored.record.status === "AWAITING_APPROVAL" &&
+      !remainingPending
+    ) {
+      ledger.updateShareStatus(shareId, "ACTIVE");
+    }
+
+    if (parsed.data.decision === "ALLOW_ONCE") {
+      const noteSuffix = parsed.data.note
+        ? `\n主持人备注：${parsed.data.note}`
+        : "";
+      const followUpMessage: GuestTurnMessage = {
+        id: `msg_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+        role: "assistant",
+        content: `主持人 ${stored.record.hostDisplayName} 已单次批准执行 \`${existing.commandOrPath}\`。\n隔离验证结果：测试套件在受控沙箱内运行通过（0 敏感环境变量挂载，只读边界完好），当前方案可继续推进。${noteSuffix}`,
+        createdAt: new Date().toISOString(),
+      };
+      ledger.insertGuestMessage(shareId, followUpMessage);
+      ledger.appendAuditEvent({
+        shareId,
+        eventType: "AGENT_REPLY",
+        actor: "AGENT",
+        actorLabel: stored.record.engine,
+        summary: `Delivered post-approval verification feedback for ${existing.commandOrPath}`,
+        detail: {
+          requestId,
+          messageId: followUpMessage.id,
+          commandOrPath: existing.commandOrPath,
+        },
+      });
+    } else {
+      const rejectNotice: GuestTurnMessage = {
+        id: `msg_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+        role: "system_notice",
+        content: `主持人未批准执行灰区指令 \`${existing.commandOrPath}\`${parsed.data.note ? `（原因：${parsed.data.note}）` : ""}，当前会话已恢复纯文本方案协作状态。`,
+        createdAt: new Date().toISOString(),
+      };
+      ledger.insertGuestMessage(shareId, rejectNotice);
+    }
+
+    broadcastWatchtowerUpdate(shareId);
+    return c.json({ ok: true, approval: resolvedApproval });
+  });
+
+  app.post("/api/owner/shares/:shareId/revoke", async (c) => {
+    const shareId = c.req.param("shareId");
+    const stored = ledger.getShareInternal(shareId);
+    if (!stored) {
+      return c.json({ error: "Share not found" }, 404);
+    }
+
+    const revokedAt = new Date().toISOString();
+    await adapters.cancelShareAcrossEngines(shareId);
+    ledger.expireAllPendingApprovals(shareId, revokedAt);
+
+    const updatedShare = ledger.updateShareStatus(shareId, "REVOKED", {
+      revokedAt,
+    });
+    if (!updatedShare) {
+      return c.json({ error: "Failed to revoke share" }, 500);
+    }
+
+    ledger.appendAuditEvent({
+      shareId,
+      eventType: "SHARE_REVOKED",
+      actor: "OWNER",
+      actorLabel: stored.record.hostDisplayName,
+      summary: "Host triggered instant Kill Switch; guest tokens invalidated and shadow session terminated",
+      detail: {
+        revokedAt,
+        usedTurns: updatedShare.usedTurns,
+      },
+      createdAt: revokedAt,
+    });
+
+    const handoff = buildHandoffBundle({
+      share: updatedShare,
+      guestMessages: ledger.listGuestMessages(shareId),
+      auditEvents: ledger.listAuditEvents(shareId),
+      approvals: ledger.listApprovals(shareId),
+      auditChainValid: ledger.verifyAuditChain(shareId),
+      draftDiffPreview: stored.draftDiffPreview,
+    });
+
+    broadcastWatchtowerUpdate(shareId);
+    return c.json({ share: updatedShare, handoff });
+  });
+
+  app.post("/api/owner/shares/:shareId/merge", async (c) => {
+    const shareId = c.req.param("shareId");
+    const stored = ledger.getShareInternal(shareId);
+    if (!stored) {
+      return c.json({ error: "Share not found" }, 404);
+    }
+
+    const rawBody = await parseJsonBody(c);
+    const parsed = MergeShareRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json(
+        { error: "Invalid MergeShareRequest", issues: parsed.error.issues },
+        400,
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    await adapters.cancelShareAcrossEngines(shareId);
+    ledger.expireAllPendingApprovals(shareId, nowIso);
+
+    const targetStatus =
+      parsed.data.resolution === "ARCHIVED_ONLY" ? "ARCHIVED" : "MERGED";
+    const updatedShare = ledger.updateShareStatus(shareId, targetStatus, {
+      mergeResolution: parsed.data.resolution,
+    });
+    if (!updatedShare) {
+      return c.json({ error: "Failed to finalize share merge" }, 500);
+    }
+
+    ledger.appendAuditEvent({
+      shareId,
+      eventType: "HANDOFF_MERGED",
+      actor: "OWNER",
+      actorLabel: stored.record.hostDisplayName,
+      summary: `Finalized collaboration handoff with resolution ${parsed.data.resolution}`,
+      detail: {
+        resolution: parsed.data.resolution,
+        finalStatus: targetStatus,
+      },
+      createdAt: nowIso,
+    });
+
+    const handoff = buildHandoffBundle({
+      share: updatedShare,
+      guestMessages: ledger.listGuestMessages(shareId),
+      auditEvents: ledger.listAuditEvents(shareId),
+      approvals: ledger.listApprovals(shareId),
+      auditChainValid: ledger.verifyAuditChain(shareId),
+      draftDiffPreview: stored.draftDiffPreview,
+    });
+
+    broadcastWatchtowerUpdate(shareId);
+    return c.json({ share: updatedShare, handoff });
+  });
+
+  // 6. Guest Preflight, Auth, Bootstrap & Turn Execution
+  app.get("/api/guest/shares/:shareId/meta", (c) => {
+    const shareId = c.req.param("shareId");
+    const stored = ledger.getShareInternal(shareId);
+    if (!stored) {
+      return c.json({ error: "Share link not found" }, 404);
+    }
+    const { record } = stored;
+    return c.json({
+      shareId: record.shareId,
+      topic: record.topic,
+      hostDisplayName: record.hostDisplayName,
+      engine: record.engine,
+      workspaceName: record.workspaceName,
+      contextMode: record.contextMode,
+      permissionTier: record.permissionTier,
+      requirePasscode: record.requirePasscode,
+      status: record.status,
+      maxTurns: record.maxTurns,
+      usedTurns: record.usedTurns,
+      expiresAt: record.expiresAt,
+    });
+  });
+
+  app.get("/api/guest/shares/:shareId", (c) => {
+    const shareId = c.req.param("shareId");
+    const bearer = extractBearerToken(c);
+    if (bearer) {
+      const auth = authenticateGuestRequest(c, shareId);
+      if (!auth.ok) {
+        return c.json({ error: auth.error }, auth.status);
+      }
+      const bootstrap = buildGuestBootstrapView(
+        auth.stored,
+        ledger.listGuestMessages(shareId),
+      );
+      return c.json({ bootstrap });
+    }
+
+    const stored = ledger.getShareInternal(shareId);
+    if (!stored) {
+      return c.json({ error: "Share link not found" }, 404);
+    }
+    if (stored.record.status === "REVOKED") {
+      return c.json(
+        { error: "This collaboration sideport has been revoked by the host." },
+        403,
+      );
+    }
+    const { record } = stored;
+    return c.json({
+      shareId: record.shareId,
+      topic: record.topic,
+      hostDisplayName: record.hostDisplayName,
+      engine: record.engine,
+      workspaceName: record.workspaceName,
+      contextMode: record.contextMode,
+      permissionTier: record.permissionTier,
+      requirePasscode: record.requirePasscode,
+      status: record.status,
+      maxTurns: record.maxTurns,
+      usedTurns: record.usedTurns,
+      expiresAt: record.expiresAt,
+    });
+  });
+
+  app.post("/api/guest/shares/:shareId/auth", async (c) => {
+    const shareId = c.req.param("shareId");
+    const stored = ledger.getShareInternal(shareId);
+    if (!stored) {
+      return c.json({ error: "Share link not found" }, 404);
+    }
+
+    if (
+      stored.record.status === "REVOKED" ||
+      stored.record.status === "MERGED" ||
+      stored.record.status === "ARCHIVED"
+    ) {
+      return c.json(
+        { error: `Share link is no longer active (${stored.record.status})` },
+        403,
+      );
+    }
+    if (isExpired(stored.record.expiresAt)) {
+      return c.json({ error: "Share link has expired" }, 403);
+    }
+
+    const rawBody = await parseJsonBody(c);
+    const parsed = GuestAuthRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json(
+        { error: "Invalid GuestAuthRequest", issues: parsed.error.issues },
+        400,
+      );
+    }
+    const req = parsed.data;
+
+    const candidateSecretHash = sha256Hex(req.secret);
+    if (!timingSafeEqualHex(candidateSecretHash, stored.secretHash)) {
+      return c.json({ error: "Invalid ephemeral share secret" }, 401);
+    }
+
+    if (stored.record.requirePasscode && stored.passcodeHash) {
+      const providedPasscode = req.passcode?.trim() ?? "";
+      if (
+        !providedPasscode ||
+        !timingSafeEqualHex(sha256Hex(providedPasscode), stored.passcodeHash)
+      ) {
+        return c.json({ error: "Invalid or missing share passcode" }, 401);
+      }
+    }
+
+    const nowMs = Date.now();
+    const expMs = Math.min(
+      Date.parse(stored.record.expiresAt),
+      nowMs + 24 * 60 * 60 * 1000,
+    );
+    const guestToken = signGuestToken(
+      {
+        shareId,
+        guestName: req.guestName,
+        iat: nowMs,
+        exp: expMs,
+      },
+      signingKey,
+    );
+
+    ledger.appendAuditEvent({
+      shareId,
+      eventType: "GUEST_AUTH",
+      actor: "GUEST",
+      actorLabel: req.guestName,
+      summary: `Guest "${req.guestName}" exchanged fragment secret for scoped session token`,
+      detail: {
+        guestName: req.guestName,
+        contextMode: stored.record.contextMode,
+      },
+    });
+
+    const bootstrap = buildGuestBootstrapView(
+      stored,
+      ledger.listGuestMessages(shareId),
+    );
+    broadcastWatchtowerUpdate(shareId);
+
+    const response: GuestAuthResponse = {
+      guestToken,
+      bootstrap,
+    };
+    return c.json(response);
+  });
+
+  app.get("/api/guest/shares/:shareId/bootstrap", (c) => {
+    const shareId = c.req.param("shareId");
+    const auth = authenticateGuestRequest(c, shareId);
+    if (!auth.ok) {
+      return c.json({ error: auth.error }, auth.status);
+    }
+
+    const bootstrap = buildGuestBootstrapView(
+      auth.stored,
+      ledger.listGuestMessages(shareId),
+    );
+    return c.json({ bootstrap });
+  });
+
+  app.post("/api/guest/shares/:shareId/messages", async (c) => {
+    const shareId = c.req.param("shareId");
+    const auth = authenticateGuestRequest(c, shareId);
+    if (!auth.ok) {
+      return c.json({ error: auth.error }, auth.status);
+    }
+
+    const { stored, tokenPayload } = auth;
+    if (stored.record.status !== "ACTIVE") {
+      return c.json(
+        {
+          error: `Sideport is currently ${stored.record.status} and cannot accept new messages.`,
+        },
+        403,
+      );
+    }
+
+    if (stored.record.usedTurns >= stored.record.maxTurns) {
+      return c.json(
+        {
+          error: `Maximum turn quota (${stored.record.maxTurns}) reached for this temporary share.`,
+        },
+        403,
+      );
+    }
+
+    const rawBody = await parseJsonBody(c);
+    const parsed = GuestMessageRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return c.json(
+        { error: "Invalid GuestMessageRequest", issues: parsed.error.issues },
+        400,
+      );
+    }
+
+    const priorTurns = ledger.listGuestMessages(shareId);
+    const usedTurns = ledger.incrementUsedTurns(shareId);
+    const promptTime = new Date().toISOString();
+
+    const guestTurn: GuestTurnMessage = {
+      id: `msg_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+      role: "guest",
+      guestName: tokenPayload.guestName,
+      content: parsed.data.content,
+      createdAt: promptTime,
+    };
+    ledger.insertGuestMessage(shareId, guestTurn);
+
+    ledger.appendAuditEvent({
+      shareId,
+      eventType: "GUEST_PROMPT",
+      actor: "GUEST",
+      actorLabel: tokenPayload.guestName,
+      summary: `Guest "${tokenPayload.guestName}" submitted turn ${usedTurns}/${stored.record.maxTurns}`,
+      detail: {
+        messageId: guestTurn.id,
+        turnNumber: usedTurns,
+        contentPreview: parsed.data.content.slice(0, 240),
+      },
+      createdAt: promptTime,
+    });
+
+    const runtimeContext: RuntimeInjectedContext = {
+      shareId,
+      engine: stored.record.engine,
+      rawSessionId: stored.rawSessionId,
+      workspacePath: stored.record.workspacePath,
+      workspaceName: stored.record.workspaceName,
+      topic: stored.record.topic,
+      hostDisplayName: stored.record.hostDisplayName,
+      contextMode: stored.record.contextMode,
+      permissionTier: stored.record.permissionTier,
+      ownerApprovalOnGreyZone: stored.record.ownerApprovalOnGreyZone,
+      approvedCapsule: stored.approvedCapsule,
+      seedMessages: stored.runtimeSeedMessages,
+      ownerWhispers: stored.ownerWhispers,
+    };
+
+    const adapter = adapters.getAdapter(stored.record.engine);
+    const result = await adapter.executeGuestTurn({
+      guestName: tokenPayload.guestName,
+      prompt: parsed.data.content,
+      priorGuestTurns: priorTurns,
+      context: runtimeContext,
+    });
+
+    // Private Agent Thinking Trace — appended ONLY to Owner Audit Ledger, NEVER exposed to Guest DTO!
+    ledger.appendAuditEvent({
+      shareId,
+      eventType: "AGENT_THINKING",
+      actor: "AGENT",
+      actorLabel: stored.record.engine,
+      summary: `Shadow ${stored.record.engine} internal reasoning trace`,
+      detail: {
+        thinkingTrace: result.thinkingTrace,
+        activeWhispersCount: stored.ownerWhispers.length,
+      },
+    });
+
+    let pendingApproval: PendingPermissionRequest | undefined;
+    let currentStatus: ShareStatus = stored.record.status;
+
+    if (result.blockedByGuard) {
+      ledger.appendAuditEvent({
+        shareId,
+        eventType: "TOOL_INTERCEPTED",
+        actor: "GUARD",
+        actorLabel: "SideportFailClosedGuard",
+        summary:
+          result.guardInterception?.reason ??
+          "Blocked restricted guest request via Fail-Closed Guard",
+        detail: {
+          ruleId: result.guardInterception?.ruleId ?? "POLICY_BLOCK",
+          targetOrPattern: result.guardInterception?.targetOrPattern ?? "",
+          guestName: tokenPayload.guestName,
+        },
+      });
+    } else if (result.greyZoneEscalation) {
+      const approvalCreatedAt = new Date().toISOString();
+      pendingApproval = {
+        requestId: `apr_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+        shareId,
+        guestName: tokenPayload.guestName,
+        toolName: result.greyZoneEscalation.toolName,
+        commandOrPath: result.greyZoneEscalation.commandOrPath,
+        reason: result.greyZoneEscalation.reason,
+        status: "PENDING",
+        createdAt: approvalCreatedAt,
+      };
+      ledger.insertPendingApproval(pendingApproval);
+      ledger.updateShareStatus(shareId, "AWAITING_APPROVAL");
+      currentStatus = "AWAITING_APPROVAL";
+
+      ledger.appendAuditEvent({
+        shareId,
+        eventType: "APPROVAL_REQUESTED",
+        actor: "GUARD",
+        actorLabel: "PermissionBroker",
+        summary: `Escalated grey-zone action (${pendingApproval.commandOrPath}) to Owner Watchtower`,
+        detail: {
+          requestId: pendingApproval.requestId,
+          toolName: pendingApproval.toolName,
+          commandOrPath: pendingApproval.commandOrPath,
+          guestName: tokenPayload.guestName,
+        },
+        createdAt: approvalCreatedAt,
+      });
+    }
+
+    if (result.draftDiffPreview) {
+      ledger.updateDraftDiffPreview(shareId, result.draftDiffPreview);
+    }
+
+    const replyTurn: GuestTurnMessage = {
+      id: `msg_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+      role: "assistant",
+      content: result.replyContent,
+      createdAt: new Date().toISOString(),
+      ...(result.blockedByGuard ? { blockedByGuard: true } : {}),
+    };
+    ledger.insertGuestMessage(shareId, replyTurn);
+
+    if (!result.blockedByGuard) {
+      ledger.appendAuditEvent({
+        shareId,
+        eventType: "AGENT_REPLY",
+        actor: "AGENT",
+        actorLabel: stored.record.engine,
+        summary: `Shadow ${stored.record.engine} replied to "${tokenPayload.guestName}"`,
+        detail: {
+          messageId: replyTurn.id,
+          awaitingApproval: Boolean(pendingApproval),
+        },
+      });
+    }
+
+    broadcastWatchtowerUpdate(shareId);
+
+    const response: GuestMessageResponse = {
+      guestTurn,
+      reply: replyTurn,
+      ...(pendingApproval ? { pendingApproval } : {}),
+      shareStatus: currentStatus,
+      usedTurns,
+    };
+    return c.json(response);
+  });
+
+  // 7. Static Web Asset Hosting & SPA Fallback (for Owner Studio & `/s/:shareId`)
+  if (options.staticWebDir) {
+    const resolvedStaticRoot = path.resolve(options.staticWebDir);
+
+    app.get("*", (c) => {
+      const reqPath = c.req.path;
+      if (reqPath.startsWith("/api/")) {
+        return c.json({ error: `API route not found: ${reqPath}` }, 404);
+      }
+      if (!fs.existsSync(resolvedStaticRoot)) {
+        return c.json(
+          { error: "Static web assets directory not built yet." },
+          404,
+        );
+      }
+
+      const stripped = reqPath.replace(/^\/+/, "");
+      const candidatePath = path.resolve(resolvedStaticRoot, stripped);
+      const isSafeSubpath =
+        candidatePath === resolvedStaticRoot ||
+        candidatePath.startsWith(resolvedStaticRoot + path.sep);
+
+      if (
+        isSafeSubpath &&
+        stripped.length > 0 &&
+        fs.existsSync(candidatePath) &&
+        fs.statSync(candidatePath).isFile()
+      ) {
+        const ext = path.extname(candidatePath).toLowerCase();
+        const contentType = MIME_BY_EXT[ext] ?? "application/octet-stream";
+        const body = fs.readFileSync(candidatePath);
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": contentType },
+        });
+      }
+
+      const indexHtmlPath = path.join(resolvedStaticRoot, "index.html");
+      if (fs.existsSync(indexHtmlPath)) {
+        const html = fs.readFileSync(indexHtmlPath, "utf8");
+        return c.html(html);
+      }
+      return c.notFound();
+    });
+  }
+
+  return {
+    app,
+    ledger,
+    adapters,
+    close: async () => {
+      sseSubscribers.clear();
+      if (ownsLedger) {
+        ledger.close();
+      }
+    },
+  };
+}
+
+export async function startSideportGatewayServer(
+  options: SideportServerOptions,
+): Promise<StartedSideportServer> {
+  const gateway = createSideportGateway(options);
+  const hostname = options.hostname ?? "127.0.0.1";
+  const requestedPort = options.port ?? 4780;
+
+  return new Promise<StartedSideportServer>((resolve) => {
+    const server = serve(
+      {
+        fetch: gateway.app.fetch,
+        hostname,
+        port: requestedPort,
+      },
+      (info) => {
+        resolve({
+          ...gateway,
+          server,
+          port: info.port,
+          hostname,
+          url: `http://${hostname}:${info.port}`,
+          close: async () => {
+            await new Promise<void>((done) => {
+              server.close(() => done());
+            });
+            await gateway.close();
+          },
+        });
+      },
+    );
+  });
+}

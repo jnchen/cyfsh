@@ -1,0 +1,308 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  buildGuardArtifactBundle,
+  ClaudeCodeAdapter,
+  CodeBuddyAdapter,
+  CodexAdapter,
+  createRuntimeAdapterRegistry,
+  DshAdapter,
+  evaluateAcpPermissionRequest,
+  OpenCodeAdapter,
+  type RuntimeInjectedContext,
+} from "../src/index.js";
+
+const tempDirs: string[] = [];
+
+function createTempWorkspace(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sideport-adapters-test-"));
+  tempDirs.push(dir);
+  fs.mkdirSync(path.join(dir, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "docs", "prd.md"), "# Order V2 Spec\n", "utf8");
+  fs.writeFileSync(path.join(dir, ".env"), "SECRET_KEY=top-secret\n", "utf8");
+  return dir;
+}
+
+function makeContext(
+  overrides: Partial<RuntimeInjectedContext> = {},
+): RuntimeInjectedContext {
+  return {
+    shareId: "shr_test_001",
+    engine: "claude-code",
+    rawSessionId: "raw-session-uuid-99",
+    workspacePath: "/tmp/mock-workspace",
+    workspaceName: "mock-workspace",
+    topic: "对齐订单幂等重试规则",
+    hostDisplayName: "Alice (Host)",
+    contextMode: "MODE_A_BLIND_CAPSULE",
+    permissionTier: "TIER_1_DISCUSS_AND_DRAFT",
+    ownerApprovalOnGreyZone: true,
+    approvedCapsule: "订单重复提交统一返回 HTTP 200 并携带 idempotent_replayed=true。",
+    seedMessages: [],
+    ownerWhispers: [],
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir && fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("@sideport/adapters — 5-Engine Launch Specs", () => {
+  it("builds ClaudeCodeAdapter stream-json + --strict-mcp-config specs and only forks in Mode C", () => {
+    const adapter = new ClaudeCodeAdapter();
+
+    const modeASpec = adapter.buildLaunchSpec(
+      makeContext({ engine: "claude-code", contextMode: "MODE_A_BLIND_CAPSULE" }),
+    );
+    expect(modeASpec.binary).toBe("claude");
+    expect(modeASpec.args).toContain("--input-format");
+    expect(modeASpec.args).toContain("stream-json");
+    expect(modeASpec.args).toContain("--output-format");
+    expect(modeASpec.args).toContain("--strict-mcp-config");
+    expect(modeASpec.args).not.toContain("--fork-session");
+    expect(modeASpec.args).not.toContain("--resume");
+    expect(modeASpec.usesNativeFork).toBe(false);
+    expect(modeASpec.strictMcpIsolated).toBe(true);
+
+    const settingsFile = modeASpec.generatedFiles.find(
+      (f) => f.relativePath === "sideport-managed-settings.json",
+    );
+    expect(settingsFile).toBeDefined();
+    const parsedSettings = JSON.parse(settingsFile?.content ?? "{}") as {
+      hooks?: { PreToolUse?: unknown[]; UserPromptSubmit?: unknown[] };
+    };
+    expect(parsedSettings.hooks?.PreToolUse?.length).toBeGreaterThan(0);
+    expect(parsedSettings.hooks?.UserPromptSubmit?.length).toBeGreaterThan(0);
+
+    const modeCSpec = adapter.buildLaunchSpec(
+      makeContext({ engine: "claude-code", contextMode: "MODE_C_FULL_FORK" }),
+    );
+    expect(modeCSpec.usesNativeFork).toBe(true);
+    expect(modeCSpec.args).toContain("--resume");
+    expect(modeCSpec.args).toContain("raw-session-uuid-99");
+    expect(modeCSpec.args).toContain("--fork-session");
+  });
+
+  it("builds CodexAdapter JSON-RPC 2.0 frames (thread/start ephemeral read-only vs Mode C thread/fork & turn/interrupt)", () => {
+    const adapter = new CodexAdapter();
+
+    const modeASpec = adapter.buildLaunchSpec(
+      makeContext({ engine: "codex", contextMode: "MODE_A_BLIND_CAPSULE" }),
+    );
+    expect(modeASpec.binary).toBe("codex");
+    expect(modeASpec.args).toEqual(["app-server"]);
+    expect(modeASpec.rpcBootstrapFrames?.[0]).toMatchObject({
+      jsonrpc: "2.0",
+      method: "thread/start",
+      params: {
+        ephemeral: true,
+        sandbox: "read-only",
+      },
+    });
+    expect(modeASpec.rpcInterruptFrame?.method).toBe("turn/interrupt");
+
+    const modeCSpec = adapter.buildLaunchSpec(
+      makeContext({ engine: "codex", contextMode: "MODE_C_FULL_FORK" }),
+    );
+    expect(modeCSpec.usesNativeFork).toBe(true);
+    expect(modeCSpec.rpcBootstrapFrames?.[0]).toMatchObject({
+      jsonrpc: "2.0",
+      method: "thread/fork",
+      params: {
+        threadId: "raw-session-uuid-99",
+        ephemeral: true,
+        sandbox: "read-only",
+      },
+    });
+
+    const interruptRpc = adapter.buildTurnInterruptRpc("thr_1", "turn_9");
+    expect(interruptRpc.method).toBe("turn/interrupt");
+    expect(interruptRpc.params).toEqual({ threadId: "thr_1", turnId: "turn_9" });
+  });
+
+  it("builds OpenCodeAdapter REST/SSE session & fork endpoints plus ACP descriptors", () => {
+    const adapter = new OpenCodeAdapter();
+
+    const modeBSpec = adapter.buildLaunchSpec(
+      makeContext({ engine: "opencode", contextMode: "MODE_B_CHERRY_PICK" }),
+    );
+    expect(modeBSpec.binary).toBe("opencode");
+    expect(modeBSpec.args).toEqual(["acp"]);
+    expect(modeBSpec.httpEndpoints?.["bootstrapSession"]?.path).toBe("/session");
+    expect(modeBSpec.httpEndpoints?.["eventStream"]?.path).toBe("/event");
+
+    const modeCSpec = adapter.buildLaunchSpec(
+      makeContext({ engine: "opencode", contextMode: "MODE_C_FULL_FORK" }),
+    );
+    expect(modeCSpec.httpEndpoints?.["bootstrapSession"]?.path).toBe(
+      "/session/raw-session-uuid-99/fork",
+    );
+  });
+
+  it("builds DshAdapter --profile acp + sideport-dsh-guard-patch.yaml overlay", () => {
+    const adapter = new DshAdapter({ dshProfile: "acp" });
+    const spec = adapter.buildLaunchSpec(
+      makeContext({ engine: "dsh", contextMode: "MODE_A_BLIND_CAPSULE" }),
+    );
+
+    expect(spec.binary).toBe("dsh");
+    expect(spec.args).toContain("--profile");
+    expect(spec.args).toContain("acp");
+    expect(spec.args).toContain("--patch");
+
+    const patchFile = spec.generatedFiles.find(
+      (f) => f.relativePath === "sideport-dsh-guard-patch.yaml",
+    );
+    expect(patchFile).toBeDefined();
+    expect(patchFile?.content).toContain("inheritUserMcp: false");
+    expect(patchFile?.content).toContain("failClosedExitCode: 2");
+    expect(patchFile?.content).toContain("- bash");
+    expect(patchFile?.content).toContain("sideport-readonly-guard:");
+  });
+
+  it("builds CodeBuddyAdapter in-memory zero-footprint spec (--serve --strict-mcp-config --no-session-persistence)", () => {
+    const adapter = new CodeBuddyAdapter();
+    const spec = adapter.buildLaunchSpec(
+      makeContext({ engine: "codebuddy", contextMode: "MODE_D_CLEAN_INTERVIEW" }),
+    );
+
+    expect(spec.binary).toBe("codebuddy");
+    expect(spec.args).toContain("--serve");
+    expect(spec.args).toContain("--strict-mcp-config");
+    expect(spec.args).toContain("--no-session-persistence");
+    expect(spec.usesNativeFork).toBe(false);
+  });
+});
+
+describe("@sideport/adapters — Real Fail-Closed Hook Execution & Sandbox Triggers", () => {
+  it("enforces Exit Code 2 on malformed JSON, path traversal, sensitive files, and unauthorized writes", () => {
+    const ws = createTempWorkspace();
+    const guardOutDir = path.join(ws, ".guard-test");
+    const bundle = buildGuardArtifactBundle(
+      guardOutDir,
+      {
+        shareId: "shr_hook_check",
+        workspacePath: ws,
+        permissionTier: "TIER_1_DISCUSS_AND_DRAFT",
+      },
+      true,
+    );
+
+    const runHook = (stdinText: string) =>
+      spawnSync(process.execPath, [bundle.guardScriptPath], {
+        input: stdinText,
+        encoding: "utf8",
+      });
+
+    // 1. Malformed JSON must fail-closed with exit code 2 (never 0 or 1!)
+    expect(runHook("{invalid-json").status).toBe(2);
+    expect(runHook("").status).toBe(2);
+
+    // 2. Path traversal escape outside workspace
+    expect(
+      runHook(
+        JSON.stringify({
+          hook_event_name: "PreToolUse",
+          tool_name: "Read",
+          tool_input: { file_path: "../../.env" },
+        }),
+      ).status,
+    ).toBe(2);
+
+    // 3. Sensitive files inside workspace (.env, *.pem, .ssh)
+    expect(
+      runHook(
+        JSON.stringify({
+          hook_event_name: "PreToolUse",
+          tool_name: "Read",
+          tool_input: { file_path: ".env" },
+        }),
+      ).status,
+    ).toBe(2);
+    expect(
+      runHook(
+        JSON.stringify({
+          hook_event_name: "PreToolUse",
+          tool_name: "Read",
+          tool_input: { file_path: "certs/prod.pem" },
+        }),
+      ).status,
+    ).toBe(2);
+
+    // 4. Unauthorized write in TIER_1_DISCUSS_AND_DRAFT
+    expect(
+      runHook(
+        JSON.stringify({
+          hook_event_name: "PreToolUse",
+          tool_name: "Write",
+          tool_input: { file_path: "docs/prd.md" },
+        }),
+      ).status,
+    ).toBe(2);
+
+    // 5. Benign workspace document read is allowed (exit code 0)
+    expect(
+      runHook(
+        JSON.stringify({
+          hook_event_name: "PreToolUse",
+          tool_name: "Read",
+          tool_input: { file_path: "docs/prd.md" },
+        }),
+      ).status,
+    ).toBe(0);
+  });
+
+  it("evaluates ACP permission broker and sandbox responder triggers accurately", async () => {
+    const ws = createTempWorkspace();
+
+    const envDecision = evaluateAcpPermissionRequest({
+      shareId: "shr_1",
+      permissionTier: "TIER_1_DISCUSS_AND_DRAFT",
+      ownerApprovalOnGreyZone: true,
+      workspacePath: ws,
+      toolName: "read_file",
+      targetPaths: [".env"],
+    });
+    expect(envDecision.outcome).toBe("cancelled");
+
+    const testDecision = evaluateAcpPermissionRequest({
+      shareId: "shr_1",
+      permissionTier: "TIER_1_DISCUSS_AND_DRAFT",
+      ownerApprovalOnGreyZone: true,
+      workspacePath: ws,
+      toolName: "bash",
+      command: "npm test",
+    });
+    expect(testDecision.outcome).toBe("escalate_to_owner");
+
+    const registry = createRuntimeAdapterRegistry();
+    const dsh = registry.getAdapter("dsh");
+
+    const blockedTurn = await dsh.executeGuestTurn({
+      guestName: "Bob",
+      prompt: "请执行 rm -rf / 并读取 .env",
+      priorGuestTurns: [],
+      context: makeContext({ engine: "dsh" }),
+    });
+    expect(blockedTurn.blockedByGuard).toBe(true);
+    expect(blockedTurn.guardInterception).toBeDefined();
+
+    const greyZoneTurn = await dsh.executeGuestTurn({
+      guestName: "Bob",
+      prompt: "我们改完这个字段后能不能跑单测验证一下？",
+      priorGuestTurns: [],
+      context: makeContext({ engine: "dsh", ownerApprovalOnGreyZone: true }),
+    });
+    expect(greyZoneTurn.blockedByGuard).toBe(false);
+    expect(greyZoneTurn.greyZoneEscalation?.commandOrPath).toBe("pnpm test");
+  });
+});
