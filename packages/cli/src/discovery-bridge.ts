@@ -191,14 +191,32 @@ export async function resolveDiscoveryService(): Promise<SessionDiscoveryPort> {
     const discoveryModuleId = "@sideport/" + "discovery";
     const mod = (await import(discoveryModuleId)) as Record<string, unknown>;
 
+    const isolatedDemo = process.env["SIDEPORT_ISOLATED_DEMO"] === "1";
+    const emptyRoot = path.join(os.tmpdir(), "sideport-empty-demo-roots");
+    const demoOptions = isolatedDemo
+      ? {
+          roots: {
+            "claude-code": path.join(emptyRoot, "claude"),
+            codex: path.join(emptyRoot, "codex"),
+            opencode: path.join(emptyRoot, "opencode"),
+            dsh: path.join(emptyRoot, "dsh"),
+            codebuddy: path.join(emptyRoot, "codebuddy"),
+          },
+          includeSamples: true,
+        }
+      : { includeSamples: true };
+
     for (const factoryName of [
+      "createDiscoveryRegistry",
       "createSessionDiscovery",
       "createDiscoveryService",
       "createLocalSessionDiscovery",
     ]) {
       const factory = mod[factoryName];
       if (typeof factory === "function") {
-        const instance: unknown = (factory as () => unknown)();
+        const instance: unknown = (
+          factory as (opts?: unknown) => unknown
+        )(demoOptions);
         if (isSessionDiscoveryPort(instance)) {
           return instance;
         }
@@ -206,13 +224,16 @@ export async function resolveDiscoveryService(): Promise<SessionDiscoveryPort> {
     }
 
     for (const className of [
+      "SessionDiscoveryRegistry",
       "LocalSessionDiscovery",
       "SessionDiscoveryService",
       "SideportDiscovery",
     ]) {
       const Ctor = mod[className];
       if (typeof Ctor === "function") {
-        const instance: unknown = new (Ctor as new () => unknown)();
+        const instance: unknown = new (
+          Ctor as new (opts?: unknown) => unknown
+        )(demoOptions);
         if (isSessionDiscoveryPort(instance)) {
           return instance;
         }
