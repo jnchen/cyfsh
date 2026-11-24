@@ -36,6 +36,7 @@ function padCell(text: string, width: number): string {
 function detectDefaultStaticWebDir(): string | undefined {
   const thisDir = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
+    path.resolve(thisDir, "../web-dist"),
     path.resolve(process.cwd(), "apps/web/dist"),
     path.resolve(thisDir, "../../../apps/web/dist"),
   ];

@@ -1,0 +1,84 @@
+name: Release to npm
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override (e.g. 0.1.1). Leave blank to use tag or package.json version."
+        required: false
+        type: string
+      dist_tag:
+        description: "npm distribution tag (latest, beta, next)"
+        required: false
+        default: "latest"
+        type: choice
+        options:
+          - latest
+          - beta
+          - next
+      dry_run:
+        description: "Run in dry-run mode without uploading to npmjs.org"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: npm-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  publish-npm:
+    name: Build, Test & Publish @cyf/* to npm
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22 with npm registry auth
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build, Typecheck & Run Security Test Gate
+        run: |
+          pnpm build
+          pnpm typecheck
+          pnpm test
+
+      - name: Publish @cyf/* packages in topological order
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_DIST_TAG: ${{ inputs.dist_tag || 'latest' }}
+          NPM_PROVENANCE: ${{ github.event.repository.private == false && 'true' || 'false' }}
+        run: |
+          ARGS=()
+          if [ -n "${{ inputs.version }}" ]; then
+            ARGS+=("--version" "${{ inputs.version }}")
+          fi
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS+=("--dry-run")
+          fi
+          node scripts/release-npm.mjs "${ARGS[@]}"
+
+      - name: Create GitHub Release on Tag Push
+        if: startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true

@@ -156,6 +156,29 @@ cyf/
 - [docs/02-coding-agents-survey.md](./docs/02-coding-agents-survey.md)：国内外主流 Coding Agent 协作能力全景调研
 - [docs/03-architecture-and-roadmap.md](./docs/03-architecture-and-roadmap.md)：安全威胁模型、生命周期状态机与三期路线图
 
+---
+
+## 6. GitHub CI 与自动发布到 npm（CI/CD）
+
+仓库已内置完整的持续集成与自动化发版流水线：
+- **持续集成（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）**：每次 Push 或 PR 自动在 Ubuntu / macOS / Windows 三端矩阵运行 `pnpm build`、`pnpm typecheck`、`pnpm test` 及 `pnpm release:dry-run` 打包预检。
+- **自动发版（[`.github/workflows/release-npm.yml`](./.github/workflows/release-npm.yml)）**：自动将编译好的前端静态界面内嵌进 `@cyf/cli/web-dist`，将内部 `workspace:*` 转换为精确版本号，并按拓扑顺序幂等发布 `@cyf/protocol` → `@cyf/discovery` → `@cyf/adapters` → `@cyf/gateway` → `@cyf/cli`（公有仓库默认开启 SLSA `--provenance` 签名证明并同步创建 GitHub Release）。
+
+### 首次配置与发版步骤
+
+1. **配置 npm 凭证**：
+   - 在 npmjs.com 确保已创建 `@cyf` Organization（或修改包作用域为你拥有的 npm scope），生成一个 **Granular Access Token**（勾选 *Read and write* 且勾选 *Bypass 2FA for automation*）；
+   - 在 GitHub 仓库进入 **Settings → Secrets and variables → Actions**，新建 Repository Secret，名称填 **`NPM_TOKEN`**，填入上述 Token（或直接在 npmjs.com 包设置中绑定 GitHub Actions **Trusted Publisher** OIDC 免密钥发布）。
+2. **触发自动发版（任选其一）**：
+   - **方式一（推荐 · Git Tag 自动触发）**：
+     ```bash
+     git tag v0.1.0
+     git push origin v0.1.0
+     ```
+     推送 `v*.*.*` 标签后，GitHub Actions 会自动将全仓包版本对齐为 `0.1.0`、跑完安全单测门禁、按序发布至 npm 并自动生成 GitHub Release。
+   - **方式二（手动面板触发）**：在 GitHub 仓库 **Actions → Release to npm → Run workflow** 输入目标版本号（可选勾选 `dry_run` 预演）一键发布。
+   - **本地预检测试**：随时可在本地运行 `pnpm release:dry-run` 验证打包清单与内嵌前端产物。
+
 ## License
 
 [MIT](./LICENSE)

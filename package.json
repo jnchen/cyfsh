@@ -2,7 +2,8 @@
   "name": "cyf-monorepo",
   "version": "0.1.0",
   "private": true,
-  "description": "Open an ephemeral, zero-trust collaboration cyf into local Coding Agent sessions (Claude Code, Codex, OpenCode, Dsh, CodeBuddy).",
+  "packageManager": "pnpm@11.5.2",
+  "description": "CYF (Chat Yourself) — Open an ephemeral, zero-trust collaboration link into local Coding Agent sessions (Claude Code, Codex, OpenCode, Dsh, CodeBuddy).",
   "license": "MIT",
   "engines": {
     "node": ">=22.5.0",
@@ -16,7 +17,9 @@
     "dev:web": "pnpm --filter @cyf/web dev",
     "start": "node scripts/start.mjs start",
     "doctor": "node scripts/start.mjs doctor",
-    "sessions": "node scripts/start.mjs ls"
+    "sessions": "node scripts/start.mjs ls",
+    "release:dry-run": "node scripts/release-npm.mjs --dry-run",
+    "release:publish": "node scripts/release-npm.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

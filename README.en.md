@@ -90,13 +90,17 @@ Your colleague opens the link in any desktop or mobile browser (zero install), e
 
 ---
 
-## Verification
+## Verification & Automated npm Release (CI/CD)
 
 ```bash
-pnpm typecheck   # Strict TypeScript check across all 6 packages/apps (zero `any`)
-pnpm test        # 19/19 Vitest unit & integration tests
-pnpm build       # Production build for all packages + Vite Web Studio
+pnpm typecheck         # Strict TypeScript check across all 6 packages/apps (zero `any`)
+pnpm test              # 19/19 Vitest unit & integration tests
+pnpm build             # Production build for all packages + Vite Web Studio
+pnpm release:dry-run   # Verify topological @cyf/* npm tarballs & embedded Web Studio bundle
 ```
+
+- **CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml))**: Runs cross-OS (`ubuntu` / `macos` / `windows`) build, strict typecheck, test suite, and `release:dry-run` tarball verification on every push and PR.
+- **Automated npm Publish ([`.github/workflows/release-npm.yml`](./.github/workflows/release-npm.yml))**: Add `NPM_TOKEN` in **GitHub Settings → Secrets → Actions** (or configure npm OIDC Trusted Publishing), then push a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or trigger **Release to npm** via `workflow_dispatch` to automatically embed the compiled Web Studio into `@cyf/cli`, rewrite `workspace:*` dependencies, publish `@cyf/*` with provenance, and create a GitHub Release.
 
 ## License
 

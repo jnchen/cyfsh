@@ -1,15 +1,36 @@
 {
   "name": "@cyf/protocol",
   "version": "0.1.0",
+  "description": "Shared Zod schemas, engine descriptors, and zero-trust collaboration DTO contracts for CYF (Chat Yourself).",
+  "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     }
   },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "cyf",
+    "chat-yourself",
+    "coding-agent",
+    "claude-code",
+    "codex",
+    "opencode",
+    "deepseek-harness",
+    "codebuddy"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit"
