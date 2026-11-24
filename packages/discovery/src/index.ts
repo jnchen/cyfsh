@@ -4,7 +4,7 @@ import {
   type DiscoveredSession,
   type DiscoveredSessionDetail,
   type EngineHealthStatus,
-} from "@sideport/protocol";
+} from "@cyf/protocol";
 import { getSampleSessionDetails } from "./samples.js";
 import { buildSanitizedCapsule, redactSecrets } from "./sanitizer.js";
 import { scanClaudeSessions } from "./scanners/claude.js";

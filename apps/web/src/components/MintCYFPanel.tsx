@@ -4,7 +4,7 @@ import type {
   CreateShareRequest,
   DiscoveredSessionDetail,
   PermissionTier,
-} from "@sideport/protocol";
+} from "@cyf/protocol";
 import {
   ArrowsCounterClockwise,
   CheckCircle,
@@ -15,7 +15,7 @@ import {
 } from "@phosphor-icons/react";
 import { CONTEXT_MODE_META, PERMISSION_TIER_META } from "../lib/format";
 
-export interface MintSideportPanelProps {
+export interface MintCYFPanelProps {
   session: DiscoveredSessionDetail | null;
   contextMode: ContextMode;
   onContextModeChange: (mode: ContextMode) => void;
@@ -40,7 +40,7 @@ const ORDERED_TIERS: readonly PermissionTier[] = [
   "TIER_2_WORKTREE_SANDBOX",
 ] as const;
 
-export function MintSideportPanel({
+export function MintCYFPanel({
   session,
   contextMode,
   onContextModeChange,
@@ -51,7 +51,7 @@ export function MintSideportPanel({
   minting,
   mintError,
   onMintShare,
-}: MintSideportPanelProps) {
+}: MintCYFPanelProps) {
   const [topicOverride, setTopicOverride] = useState<string | null>(null);
   const [lastSessionId, setLastSessionId] = useState<string | null>(session?.id ?? null);
   const [hostDisplayName, setHostDisplayName] = useState("Alex Chen");
@@ -413,12 +413,12 @@ export function MintSideportPanel({
         {minting ? (
           <>
             <ShieldCheck size={17} weight="bold" className="animate-pulse" />
-            <span>Minting Sideport...</span>
+            <span>Minting CYF...</span>
           </>
         ) : (
           <>
             <CheckCircle size={17} weight="bold" />
-            <span>Mint Ephemeral Sideport</span>
+            <span>Mint CYF Link</span>
           </>
         )}
       </button>

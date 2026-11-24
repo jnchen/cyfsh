@@ -1,6 +1,6 @@
-# Sideport 开源旗舰蓝图：五引擎本地原生会话发现、高标准技术栈与模块化架构规范
+# CYF 开源旗舰蓝图：五引擎本地原生会话发现、高标准技术栈与模块化架构规范
 
-> **定位声明**：面向 GitHub 数万 Star 级开发者工具定位，确立 **Sideport**（*"Open an ephemeral, zero-trust collaboration sideport into your local Coding Agent sessions"*）的**首发五大引擎本地原生会话发现协议**、**全栈严格类型化技术栈选型**、**六大正交子包拆分**与**工程美学 UI 设计系统**。
+> **定位声明**：按照高标准开源开发者基础设施规范，确立 **CYF**（*"Open an ephemeral, zero-trust collaboration cyf into your local Coding Agent sessions"*）的**首发五大引擎本地原生会话发现协议**、**全栈严格类型化技术栈选型**、**六大正交子包拆分**与**工程美学 UI 设计系统**。
 
 ---
 
@@ -8,7 +8,7 @@
 
 如果一款协作工具要求开发者“必须先在我们的包装器里重开一个会话才能分享”，它的留存率注定趋近于零。真实场景是：开发者已经在终端或 IDE 里使用 **Claude Code**、**Codex**、**OpenCode**、**Dsh (DeepSeek Harness)** 或 **CodeBuddy** 写了 30 轮 PRD 或接口方案，临时需要拉产品/前后端同事进来对齐。
 
-因此，**零侵入本地原生会话发现（Zero-Wrapper Native Session Discovery）** 是 Sideport 的第一核心前提：用户只需运行一行 `npx sideport`（或启动常驻守护进程），系统在 **100ms 内自动扫描并索引本机五大 Coding Agent 的磁盘历史与活跃会话**，按工作区（Workspace）聚合时间线，点选任意已有会话即可秒开受控临时侧门（Sideport）。
+因此，**零侵入本地原生会话发现（Zero-Wrapper Native Session Discovery）** 是 CYF 的第一核心前提：用户只需运行一行 `npx cyf`（或启动常驻守护进程），系统在 **100ms 内自动扫描并索引本机五大 Coding Agent 的磁盘历史与活跃会话**，按工作区（Workspace）聚合时间线，点选任意已有会话即可秒开受控临时侧门（CYF）。
 
 ### 首发五大引擎本地存储与运行时接入精确映射表
 
@@ -17,18 +17,18 @@
 | **`claude-code`** | Anthropic | `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`<br>（路径将 `/:\` 归一化编码为 `-`，逐行存储 `user`/`assistant`/`tool_use`/`thinking` 事件帧） | `claude -p --input-format stream-json --output-format stream-json`；模式 C 调 `--resume <id> --fork-session`；强制附加 `--strict-mcp-config` 与受管 `PreToolUse` (`Exit Code 2` Fail-Closed) |
 | **`codex`** | OpenAI | `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`（默认 `~/.codex/sessions/...`）<br>（含 `session_meta` 头帧记录 `cwd`、`git.branch` 与 `response_item` 对话流） | `codex app-server` JSON-RPC 2.0 over `stdio`；模式 A/B 调 `thread/start(ephemeral: true)`，模式 C 调 `thread/fork`（规避 `-32600` 单写锁冲突），锁定 `sandbox: "read-only"` |
 | **`opencode`** | SST / OpenCode | SQLite 数据库 `~/.local/share/opencode/opencode.db`（Windows 兼容 `%LOCALAPPDATA%\opencode\opencode.db` 及旧版 JSON 存储回退）<br>（解析 `project`、`session`、`message`、`part` 四表关系图） | 原生对接 `opencode serve` OpenAPI 3.1 + SSE `/event`（支持 `POST /session/{id}/fork` 指定精确 `messageID` 分叉）或 `opencode acp` 标准 JSON-RPC `session/request_permission` |
-| **`dsh`** | DeepSeek AI<br>*(DeepSeek Harness)* | `$DSH_HOME/sessions/`（默认 `~/.dsh/sessions/`）<br>（支持 `@deepseek-ai/dsh-session-persistence-jsonl` 原生 JSONL / Zstd 压缩帧解压读取，以及 `@deepseek-ai/dsh-storage-sqlite` `data.db` / JSON 后端） | 原生驱动 `dsh --profile acp`（标准 ACP stdio）或 `dsh --profile sdk`（JSON-RPC stdio），并通过 **`dsh --patch <sideport-guard.yaml>`** 动态叠加 Cordis 只读沙箱插件层，零污染主人默认 Profile |
+| **`dsh`** | DeepSeek AI<br>*(DeepSeek Harness)* | `$DSH_HOME/sessions/`（默认 `~/.dsh/sessions/`）<br>（支持 `@deepseek-ai/dsh-session-persistence-jsonl` 原生 JSONL / Zstd 压缩帧解压读取，以及 `@deepseek-ai/dsh-storage-sqlite` `data.db` / JSON 后端） | 原生驱动 `dsh --profile acp`（标准 ACP stdio）或 `dsh --profile sdk`（JSON-RPC stdio），并通过 **`dsh --patch <cyf-guard.yaml>`** 动态叠加 Cordis 只读沙箱插件层，零污染主人默认 Profile |
 | **`codebuddy`** | 腾讯云<br>*(CodeBuddy Code)* | `$CODEBUDDY_CONFIG_DIR/projects/<mangled-cwd>/<session-id>.jsonl`（默认 `~/.codebuddy/projects/...`）<br>（Append-only JSONL 会话轨迹与工具调用帧） | 驱动 `codebuddy --serve --strict-mcp-config --no-session-persistence`（纯内存无痕分支 + 强制忽略本地 `.mcp.json` 私有配置 + `PreToolUse` 钩子阻断） |
 
 ---
 
-## 二、 面向 GitHub 数万 Star 的技术栈选型与理由
+## 二、 高标准开源工程的技术栈选型与理由
 
-为同时实现 **“全球开发者 3 秒零门槛体验（`npx sideport`）”**、**“五大 TypeScript 原生 Agent SDK/Cordis 生态无缝同构”**、**“Windows / macOS / Linux 零 C++ 编译报错”** 以及 **“极低社区贡献门槛”**，选定以下黄金工程栈：
+为同时实现 **“全球开发者 3 秒零门槛体验（`npx cyf`）”**、**“五大 TypeScript 原生 Agent SDK/Cordis 生态无缝同构”**、**“Windows / macOS / Linux 零 C++ 编译报错”** 以及 **“极低社区贡献门槛”**，选定以下黄金工程栈：
 
 1. **核心语言与工程体系**：**TypeScript 5.8（开启 `strict` + `noUncheckedIndexedAccess`）+ `pnpm` Workspaces Monorepo**。
-2. **运行时与零原生依赖 SQLite**：**Node.js >= 22.5 原生内置 `node:sqlite` (`DatabaseSync`)** + 纯 JS `fzstd`（解压 Dsh Zstd 帧）。彻底告别 `better-sqlite3` / `node-gyp` 在不同操作系统上的编译失败痛点，开箱即读 `opencode.db`、`dsh` SQLite 并驱动本地 SHA-256 哈希链审计库 `sideport-audit.db`。
-3. **高性能网关控制面**：**`Hono` + `@hono/node-server` + 原生 Web Streams SSE + `Zod`**。包体极轻、路由延迟微秒级，前后端共享 `@sideport/protocol` 单一事实源（Single Source of Truth）。
+2. **运行时与零原生依赖 SQLite**：**Node.js >= 22.5 原生内置 `node:sqlite` (`DatabaseSync`)** + 纯 JS `fzstd`（解压 Dsh Zstd 帧）。彻底告别 `better-sqlite3` / `node-gyp` 在不同操作系统上的编译失败痛点，开箱即读 `opencode.db`、`dsh` SQLite 并驱动本地 SHA-256 哈希链审计库 `cyf-audit.db`。
+3. **高性能网关控制面**：**`Hono` + `@hono/node-server` + 原生 Web Streams SSE + `Zod`**。包体极轻、路由延迟微秒级，前后端共享 `@cyf/protocol` 单一事实源（Single Source of Truth）。
 4. **高质感前端工作台与访客端**：**`React 19` + `Vite 6` + `Tailwind CSS v4` + `@phosphor-icons/react` + `Motion (motion/react)`**。构建后静态产物可由网关单端口一体化托管（默认 `127.0.0.1:4780`），一条命令同时拉起本地 Studio 与临时访客入口。
 
 ---
@@ -36,15 +36,15 @@
 ## 三、 六大高内聚低耦合模块拆分规范
 
 ```text
-sideport/
+cyf/
 ├── packages/
-│   ├── protocol/      # @sideport/protocol  — 零副作用契约层：五大引擎枚举、双层上下文 Schema、审计哈希链与 API DTO
-│   ├── discovery/     # @sideport/discovery — 本地原生会话发现引擎：5 大 Scanner + 路径反解码 + 敏感凭证脱敏摘要器
-│   ├── adapters/      # @sideport/adapters  — 五引擎运行时驱动器：ACP / Stream-JSON / App-Server / Cordis Patch / Fail-Closed Hook 生成器
-│   ├── gateway/       # @sideport/gateway   — 核心安全网关：Fragment 票据交换、双层裁剪器、Permission Broker、node:sqlite 哈希链审计台账
-│   └── cli/           # @sideport/cli       — 命令行入口：`sideport start` / `sideport ls` / `sideport doctor`
+│   ├── protocol/      # @cyf/protocol  — 零副作用契约层：五大引擎枚举、双层上下文 Schema、审计哈希链与 API DTO
+│   ├── discovery/     # @cyf/discovery — 本地原生会话发现引擎：5 大 Scanner + 路径反解码 + 敏感凭证脱敏摘要器
+│   ├── adapters/      # @cyf/adapters  — 五引擎运行时驱动器：ACP / Stream-JSON / App-Server / Cordis Patch / Fail-Closed Hook 生成器
+│   ├── gateway/       # @cyf/gateway   — 核心安全网关：Fragment 票据交换、双层裁剪器、Permission Broker、node:sqlite 哈希链审计台账
+│   └── cli/           # @cyf/cli       — 命令行入口：`cyf start` / `cyf ls` / `cyf doctor`
 └── apps/
-    └── web/           # @sideport/web       — 双角色界面：Owner Studio（发现 · 裁剪 · Live Watchtower · Merge-Back）+ Guest Portal（免装受限交互页）
+    └── web/           # @cyf/web       — 双角色界面：Owner Studio（发现 · 裁剪 · Live Watchtower · Merge-Back）+ Guest Portal（免装受限交互页）
 ```
 
 ### 代码风格硬性红线（Code Craftsmanship Standards）

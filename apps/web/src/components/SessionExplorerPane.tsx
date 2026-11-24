@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { AgentEngineId, DiscoveredSession } from "@sideport/protocol";
+import type { AgentEngineId, DiscoveredSession } from "@cyf/protocol";
 import {
   ChatCenteredText,
   FolderSimple,
@@ -77,7 +77,7 @@ export function SessionExplorerPane({
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="sideport-session-search" className="text-[11px] font-medium text-zinc-300">
+          <label htmlFor="cyf-session-search" className="text-[11px] font-medium text-zinc-300">
             Filter by title, workspace, or branch
           </label>
           <div className="relative">
@@ -86,7 +86,7 @@ export function SessionExplorerPane({
               className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-zinc-400"
             />
             <input
-              id="sideport-session-search"
+              id="cyf-session-search"
               type="text"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}

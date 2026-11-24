@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { AGENT_ENGINE_CATALOG, type AgentEngineId } from "@sideport/protocol";
+import { AGENT_ENGINE_CATALOG, type AgentEngineId } from "@cyf/protocol";
 import { buildGuardArtifactBundle } from "./guard-generator.js";
 import {
   buildRuntimeSystemEnvelope,
@@ -56,7 +56,7 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
       return context.guardArtifactsDir;
     }
     const base =
-      this.options.artifactsRootDir ?? path.join(os.tmpdir(), "sideport-guards");
+      this.options.artifactsRootDir ?? path.join(os.tmpdir(), "cyf-guards");
     return path.join(base, context.shareId);
   }
 
@@ -65,11 +65,11 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
     guardScriptPath: string,
   ): Record<string, string> {
     return {
-      SIDEPORT_GUEST_SHARE_ID: context.shareId,
-      SIDEPORT_CONTEXT_MODE: context.contextMode,
-      SIDEPORT_PERMISSION_TIER: context.permissionTier,
-      SIDEPORT_GUARD_SCRIPT: guardScriptPath,
-      SIDEPORT_STRICT_NO_PRIVATE_MCP: "1",
+      CYF_GUEST_SHARE_ID: context.shareId,
+      CYF_CONTEXT_MODE: context.contextMode,
+      CYF_PERMISSION_TIER: context.permissionTier,
+      CYF_GUARD_SCRIPT: guardScriptPath,
+      CYF_STRICT_NO_PRIVATE_MCP: "1",
     };
   }
 
@@ -82,7 +82,7 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
 
     const mode =
       this.options.executionMode ??
-      (process.env["SIDEPORT_RUNTIME_MODE"] === "live" ? "live" : "sandbox");
+      (process.env["CYF_RUNTIME_MODE"] === "live" ? "live" : "sandbox");
 
     if (mode !== "live") {
       return sandboxResult;
@@ -141,7 +141,7 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
                 reason: stderr.trim() || "Blocked by PreToolUse Fail-Closed Hook (Exit 2).",
               },
               thinkingTrace: `[Live CLI Exit 2] ${stderr.trim()}`,
-              replyContent: `[Sideport Guard] 底层运行时守卫拦截了受限操作：${stderr.trim() || "Exit Code 2"}`,
+              replyContent: `[CYF Guard] 底层运行时守卫拦截了受限操作：${stderr.trim() || "Exit Code 2"}`,
             });
             return;
           }
@@ -371,7 +371,7 @@ export class OpenCodeAdapter extends BaseEngineAdapter {
           method: "POST" as const,
           path: `/session/${encodeURIComponent(context.rawSessionId)}/fork`,
           body: {
-            title: `[Sideport Guest] ${context.topic}`,
+            title: `[CYF Guest] ${context.topic}`,
             permission: {
               bash: context.ownerApprovalOnGreyZone ? "ask" : "deny",
               edit:
@@ -385,7 +385,7 @@ export class OpenCodeAdapter extends BaseEngineAdapter {
           method: "POST" as const,
           path: "/session",
           body: {
-            title: `[Sideport Guest] ${context.topic}`,
+            title: `[CYF Guest] ${context.topic}`,
             systemPrompt: systemPromptPayload,
             permission: {
               bash: context.ownerApprovalOnGreyZone ? "ask" : "deny",
@@ -446,7 +446,7 @@ export class OpenCodeAdapter extends BaseEngineAdapter {
 }
 
 /**
- * 4. DeepSeek Harness Adapter (`dsh --profile acp|sdk --patch sideport-dsh-guard-patch.yaml`)
+ * 4. DeepSeek Harness Adapter (`dsh --profile acp|sdk --patch cyf-dsh-guard-patch.yaml`)
  * Dynamically overlays a Cordis guard YAML patch stripping high-risk tools & private MCPs.
  */
 export class DshAdapter extends BaseEngineAdapter {

@@ -21,7 +21,7 @@ import {
   type PendingPermissionRequest,
   type ShareRecord,
   type WatchtowerSnapshot,
-} from "@sideport/protocol";
+} from "@cyf/protocol";
 
 function pseudoSha256Hex(input: string): string {
   let h1 = 0xdeadbeef ^ input.length;
@@ -208,7 +208,7 @@ const FALLBACK_SESSIONS: DiscoveredSessionDetail[] = [
     model: "deepseek-v3.2",
     isSample: true,
     suggestedCapsule:
-      "Project: agent-harness\nContext: Dynamic `dsh --patch sideport-guard.yaml` overlays read-only filesystem interceptors without mutating user default Cordis profiles.",
+      "Project: agent-harness\nContext: Dynamic `dsh --patch cyf-guard.yaml` overlays read-only filesystem interceptors without mutating user default Cordis profiles.",
     messages: [
       {
         id: "msg_d1",
@@ -269,7 +269,7 @@ interface StoredSandboxShare {
   guestTokens: Record<string, string>;
 }
 
-const SANDBOX_STORAGE_KEY = "sideport:offline-sandbox:v1";
+const SANDBOX_STORAGE_KEY = "cyf:offline-sandbox:v1";
 
 function loadSandboxStore(): Record<string, StoredSandboxShare> {
   try {
@@ -341,7 +341,7 @@ function buildHandoff(entry: StoredSandboxShare): HandoffBundle {
     "Update OpenAPI client changelog before cutting v2.4 release tag.",
   ];
   const xml = [
-    `<sideport-handoff share_id="${share.shareId}" topic="${share.topic}" engine="${share.engine}" turns="${share.usedTurns}">`,
+    `<cyf-handoff share_id="${share.shareId}" topic="${share.topic}" engine="${share.engine}" turns="${share.usedTurns}">`,
     `  <agreed-decisions>`,
     ...agreedPoints.map((pt) => `    <item>${pt}</item>`),
     `  </agreed-decisions>`,
@@ -349,7 +349,7 @@ function buildHandoff(entry: StoredSandboxShare): HandoffBundle {
     ...openQuestions.map((q) => `    <item>${q}</item>`),
     `  </open-questions>`,
     `  <security-audit chain_valid="true" blocked_attempts="${blockedAttempts}" />`,
-    `</sideport-handoff>`,
+    `</cyf-handoff>`,
   ].join("\n");
 
   return {
@@ -474,7 +474,7 @@ export const offlineSandbox = {
       "SHARE_CREATED",
       "OWNER",
       req.hostDisplayName,
-      `Minted ${req.contextMode} sideport (${req.permissionTier}) with --strict-mcp-config & Fail-Closed Guard.`,
+      `Minted ${req.contextMode} cyf (${req.permissionTier}) with --strict-mcp-config & Fail-Closed Guard.`,
       {
         contextMode: req.contextMode,
         permissionTier: req.permissionTier,
@@ -652,7 +652,7 @@ export const offlineSandbox = {
     const store = loadSandboxStore();
     const entry = store[shareId];
     if (!entry) {
-      throw new Error("Sideport share link does not exist or has expired.");
+      throw new Error("CYF share link does not exist or has expired.");
     }
     if (entry.secret !== req.secret) {
       throw new Error("Invalid ephemeral secret fragment (#secret). Ask the host for the complete share link.");
@@ -727,10 +727,10 @@ export const offlineSandbox = {
     const guestName = entry.guestTokens[token] ?? "Colleague";
     const { share } = entry.snapshot;
     if (share.status === "REVOKED" || share.status === "MERGED" || share.status === "ARCHIVED") {
-      throw new Error("This Sideport session has been closed by the host.");
+      throw new Error("This CYF session has been closed by the host.");
     }
     if (share.usedTurns >= share.maxTurns) {
-      throw new Error("Turn quota reached for this Sideport session.");
+      throw new Error("Turn quota reached for this CYF session.");
     }
 
     const content = req.content.trim();
@@ -781,7 +781,7 @@ export const offlineSandbox = {
         id: `gmsg_${Date.now()}_a`,
         role: "assistant",
         content:
-          "Sideport Security Guard intercepted access outside the approved specification scope. Sensitive environment files and unshared host history are physically isolated from this session.",
+          "CYF Security Guard intercepted access outside the approved specification scope. Sensitive environment files and unshared host history are physically isolated from this session.",
         createdAt: new Date().toISOString(),
         blockedByGuard: true,
       };

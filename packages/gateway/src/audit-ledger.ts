@@ -17,7 +17,7 @@ import {
   type PendingPermissionRequest,
   type ShareRecord,
   type ShareStatus,
-} from "@sideport/protocol";
+} from "@cyf/protocol";
 import { sha256Hex } from "./crypto-auth.js";
 
 export const GENESIS_AUDIT_PREV_HASH = "0".repeat(64);

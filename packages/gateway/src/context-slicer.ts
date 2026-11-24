@@ -3,7 +3,7 @@ import type {
   DiscoveredMessage,
   DiscoveredSessionDetail,
   GuestSeedMessage,
-} from "@sideport/protocol";
+} from "@cyf/protocol";
 
 export interface SlicedShareContext {
   /**
@@ -41,7 +41,7 @@ export function redactSensitiveInlineText(text: string): string {
   let sanitized = text;
   for (const pattern of INLINE_SECRET_PATTERNS) {
     sanitized = sanitized.replace(pattern, (_match, prefix?: string) =>
-      typeof prefix === "string" ? `${prefix}[REDACTED_BY_SIDEPORT]` : "[REDACTED_BY_SIDEPORT]",
+      typeof prefix === "string" ? `${prefix}[REDACTED_BY_CYF]` : "[REDACTED_BY_CYF]",
     );
   }
   return sanitized;

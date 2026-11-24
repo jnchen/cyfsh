@@ -10,7 +10,7 @@ import type {
   MergeResolution,
   ShareRecord,
   WatchtowerSnapshot,
-} from "@sideport/protocol";
+} from "@cyf/protocol";
 import { Broadcast, PlusCircle } from "@phosphor-icons/react";
 import {
   createOwnerShare,
@@ -27,7 +27,7 @@ import {
 import { buildFullShareUrl, getOwnerShareSecret } from "../lib/format";
 import { GuestEphemeralPortal } from "./GuestEphemeralPortal";
 import { LiveWatchtowerPanel } from "./LiveWatchtowerPanel";
-import { MintSideportPanel } from "./MintSideportPanel";
+import { MintCYFPanel } from "./MintCYFPanel";
 import { OwnerTopbar } from "./OwnerTopbar";
 import { SessionExplorerPane } from "./SessionExplorerPane";
 import { SessionTranscriptPane } from "./SessionTranscriptPane";
@@ -51,11 +51,29 @@ export function OwnerStudioView() {
   const [sessionDetail, setSessionDetail] = useState<DiscoveredSessionDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
-  const [contextMode, setContextMode] = useState<ContextMode>("MODE_A_BLIND_CAPSULE");
+  const initialParams = useMemo(
+    () => new URLSearchParams(window.location.search),
+    [],
+  );
+
+  const [contextMode, setContextMode] = useState<ContextMode>(() => {
+    const modeParam = initialParams.get("mode");
+    if (
+      modeParam === "MODE_A_BLIND_CAPSULE" ||
+      modeParam === "MODE_B_CHERRY_PICK" ||
+      modeParam === "MODE_C_FULL_FORK" ||
+      modeParam === "MODE_D_CLEAN_INTERVIEW"
+    ) {
+      return modeParam;
+    }
+    return "MODE_A_BLIND_CAPSULE";
+  });
   const [selectedMessageIds, setSelectedMessageIds] = useState<string[]>([]);
   const [approvedCapsule, setApprovedCapsule] = useState("");
 
-  const [rightTab, setRightTab] = useState<RightDrawerTab>("MINT");
+  const [rightTab, setRightTab] = useState<RightDrawerTab>(() =>
+    initialParams.get("tab") === "watchtower" ? "WATCHTOWER" : "MINT",
+  );
   const [mobileSection, setMobileSection] = useState<MobileSectionTab>("EXPLORER");
 
   const [shares, setShares] = useState<ShareRecord[]>([]);
@@ -66,7 +84,9 @@ export function OwnerStudioView() {
   const [minting, setMinting] = useState(false);
   const [mintError, setMintError] = useState<string | null>(null);
 
-  const [splitPreviewOpen, setSplitPreviewOpen] = useState(false);
+  const [splitPreviewOpen, setSplitPreviewOpen] = useState<boolean>(
+    () => initialParams.get("split") === "1",
+  );
 
   const loadDiscoveryAndShares = useCallback(async (rescan = false) => {
     if (rescan) {
@@ -265,7 +285,7 @@ export function OwnerStudioView() {
       const snap = await fetchWatchtowerSnapshot(created.share.shareId);
       setWatchtowerSnapshot(snap);
     } catch (err) {
-      setMintError(err instanceof Error ? err.message : "Failed to mint Sideport share");
+      setMintError(err instanceof Error ? err.message : "Failed to mint CYF share");
     } finally {
       setMinting(false);
     }
@@ -389,7 +409,7 @@ export function OwnerStudioView() {
           </div>
 
           <aside
-            aria-label="Mint Sideport and Live Watchtower"
+            aria-label="Mint CYF Link and Live Watchtower"
             className={`flex min-h-0 flex-col bg-zinc-900/45 ${
               mobileSection === "CONTROL" ? "h-[calc(100dvh-110px)]" : "hidden"
             } lg:flex lg:h-full`}
@@ -411,7 +431,7 @@ export function OwnerStudioView() {
                 }`}
               >
                 <PlusCircle size={15} weight="bold" />
-                <span>Mint Sideport</span>
+                <span>Mint CYF Link</span>
               </button>
 
               <button
@@ -455,7 +475,7 @@ export function OwnerStudioView() {
                     exit={reduceMotion ? undefined : { opacity: 0, x: -8 }}
                     transition={{ type: "spring", stiffness: 380, damping: 32 }}
                   >
-                    <MintSideportPanel
+                    <MintCYFPanel
                       session={sessionDetail}
                       contextMode={contextMode}
                       onContextModeChange={setContextMode}

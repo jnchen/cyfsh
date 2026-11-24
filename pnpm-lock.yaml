@@ -20,12 +20,12 @@ importers:
 
   apps/web:
     dependencies:
+      '@cyf/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
       '@phosphor-icons/react':
         specifier: ^2.1.10
         version: 2.1.10(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@sideport/protocol':
-        specifier: workspace:*
-        version: link:../../packages/protocol
       motion:
         specifier: ^12.12.1
         version: 12.43.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -57,28 +57,28 @@ importers:
 
   packages/adapters:
     dependencies:
-      '@sideport/discovery':
+      '@cyf/discovery':
         specifier: workspace:*
         version: link:../discovery
-      '@sideport/protocol':
+      '@cyf/protocol':
         specifier: workspace:*
         version: link:../protocol
 
   packages/cli:
     dependencies:
-      '@sideport/discovery':
+      '@cyf/discovery':
         specifier: workspace:*
         version: link:../discovery
-      '@sideport/gateway':
+      '@cyf/gateway':
         specifier: workspace:*
         version: link:../gateway
-      '@sideport/protocol':
+      '@cyf/protocol':
         specifier: workspace:*
         version: link:../protocol
 
   packages/discovery:
     dependencies:
-      '@sideport/protocol':
+      '@cyf/protocol':
         specifier: workspace:*
         version: link:../protocol
       fzstd:
@@ -87,18 +87,18 @@ importers:
 
   packages/gateway:
     dependencies:
+      '@cyf/adapters':
+        specifier: workspace:*
+        version: link:../adapters
+      '@cyf/discovery':
+        specifier: workspace:*
+        version: link:../discovery
+      '@cyf/protocol':
+        specifier: workspace:*
+        version: link:../protocol
       '@hono/node-server':
         specifier: ^1.14.2
         version: 1.19.19(hono@4.13.21)
-      '@sideport/adapters':
-        specifier: workspace:*
-        version: link:../adapters
-      '@sideport/discovery':
-        specifier: workspace:*
-        version: link:../discovery
-      '@sideport/protocol':
-        specifier: workspace:*
-        version: link:../protocol
       hono:
         specifier: ^4.7.10
         version: 4.13.21

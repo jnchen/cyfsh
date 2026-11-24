@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { AgentEngineId, EngineHealthStatus } from "@sideport/protocol";
+import type { AgentEngineId, EngineHealthStatus } from "@cyf/protocol";
 import {
   Check,
   Code,
@@ -12,17 +12,17 @@ import {
 } from "@phosphor-icons/react";
 import { ENGINE_VISUAL_META } from "../lib/format";
 
-export function SideportBrandMark({ compact = false }: { compact?: boolean }) {
+export function CyfBrandMark({ compact = false }: { compact?: boolean }) {
   return (
     <div className="flex items-center gap-2.5 select-none whitespace-nowrap">
       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-emerald-500/40 bg-emerald-950/60 text-emerald-400 shadow-[inset_0_1px_0_rgba(16,185,129,0.2)]">
         <PlugsConnected size={18} weight="duotone" />
       </div>
       <div className="flex items-baseline gap-2">
-        <span className="text-sm font-semibold tracking-tight text-zinc-100">Sideport</span>
+        <span className="text-sm font-semibold tracking-tight text-zinc-100">CYF</span>
         {!compact && (
           <span className="hidden font-mono text-[11px] font-medium text-zinc-400 xl:inline">
-            STUDIO
+            CHAT YOURSELF
           </span>
         )}
       </div>

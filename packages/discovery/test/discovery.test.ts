@@ -13,12 +13,12 @@ import {
   SessionDiscoveryRegistry,
 } from "../src/index.js";
 
-describe("@sideport/discovery — 5-Engine Isolated Native Session Discovery Suite", () => {
+describe("@cyf/discovery — 5-Engine Isolated Native Session Discovery Suite", () => {
   let sandboxDir = "";
   let isolatedRoots: NonNullable<DiscoveryOptions["roots"]> = {};
 
   beforeEach(async () => {
-    sandboxDir = await fsp.mkdtemp(path.join(os.tmpdir(), "sideport-discovery-test-"));
+    sandboxDir = await fsp.mkdtemp(path.join(os.tmpdir(), "cyf-discovery-test-"));
     isolatedRoots = {
       "claude-code": path.join(sandboxDir, "claude", "projects"),
       codex: path.join(sandboxDir, "codex", "sessions"),
@@ -141,7 +141,7 @@ describe("@sideport/discovery — 5-Engine Isolated Native Session Discovery Sui
     expect(betaDetail?.workspacePath).toBe("/Users/bob/services/inventory");
     expect(betaDetail?.workspaceName).toBe("inventory");
 
-    expect(decodeEncodedCwd("C--Projects-sideport")).toBe("C:/Projects/sideport");
+    expect(decodeEncodedCwd("C--Projects-cyf")).toBe("C:/Projects/cyf");
     expect(decodeEncodedCwd("%2FUsers%2Fdev%2Fmy-app")).toBe("/Users/dev/my-app");
   });
 

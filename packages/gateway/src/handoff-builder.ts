@@ -4,7 +4,7 @@ import type {
   HandoffBundle,
   PendingPermissionRequest,
   ShareRecord,
-} from "@sideport/protocol";
+} from "@cyf/protocol";
 
 function escapeXml(value: string): string {
   return value
@@ -25,7 +25,7 @@ export interface BuildHandoffInput {
 }
 
 /**
- * Synthesizes a structured HandoffBundle including a `<sideport-handoff>` XML
+ * Synthesizes a structured HandoffBundle including a `<cyf-handoff>` XML
  * payload ready for one-click injection back into the host's primary session.
  */
 export function buildHandoffBundle(input: BuildHandoffInput): HandoffBundle {
@@ -88,7 +88,7 @@ export function buildHandoffBundle(input: BuildHandoffInput): HandoffBundle {
   const generatedAt = new Date().toISOString();
 
   const xmlLines: string[] = [
-    `<sideport-handoff share_id="${escapeXml(share.shareId)}" engine="${escapeXml(share.engine)}" status="${escapeXml(share.status)}" audit_chain_valid="${String(auditChainValid)}">`,
+    `<cyf-handoff share_id="${escapeXml(share.shareId)}" engine="${escapeXml(share.engine)}" status="${escapeXml(share.status)}" audit_chain_valid="${String(auditChainValid)}">`,
     `  <topic>${escapeXml(share.topic)}</topic>`,
     `  <governance_summary total_turns="${share.usedTurns}" max_turns="${share.maxTurns}" blocked_attempts="${blockedAttempts}" context_mode="${escapeXml(share.contextMode)}" />`,
     `  <agreed_points>`,
@@ -112,7 +112,7 @@ export function buildHandoffBundle(input: BuildHandoffInput): HandoffBundle {
     );
   }
 
-  xmlLines.push(`</sideport-handoff>`);
+  xmlLines.push(`</cyf-handoff>`);
 
   return {
     shareId: share.shareId,

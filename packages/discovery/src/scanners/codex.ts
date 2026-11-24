@@ -5,7 +5,7 @@ import type {
   DiscoveredMessage,
   DiscoveredSessionDetail,
   DiscoveredToolCallSummary,
-} from "@sideport/protocol";
+} from "@cyf/protocol";
 import {
   asNonEmptyString,
   type EngineScanResult,

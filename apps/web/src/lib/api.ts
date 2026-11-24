@@ -14,7 +14,7 @@ import type {
   OwnerWhisperRequest,
   ShareRecord,
   WatchtowerSnapshot,
-} from "@sideport/protocol";
+} from "@cyf/protocol";
 import { normalizeEngineHealthList, saveOwnerShareSecret } from "./format";
 import { offlineSandbox } from "./demoFallback";
 

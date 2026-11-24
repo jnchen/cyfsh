@@ -1,5 +1,5 @@
 {
-  "name": "@sideport/discovery",
+  "name": "@cyf/discovery",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/index.js",
@@ -15,7 +15,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@sideport/protocol": "workspace:*",
+    "@cyf/protocol": "workspace:*",
     "fzstd": "^0.1.1"
   }
 }

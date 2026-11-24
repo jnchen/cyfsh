@@ -7,7 +7,7 @@ import type {
   DiscoveredMessage,
   DiscoveredSessionDetail,
   DiscoveredToolCallSummary,
-} from "@sideport/protocol";
+} from "@cyf/protocol";
 import {
   asNonEmptyString,
   type EngineScanResult,
@@ -117,7 +117,7 @@ export async function withReadOnlySqlite<T>(
     // Fallback: copy read-only snapshot to os.tmpdir() if WAL/file lock is held by active daemon
     const snapDir = path.join(
       os.tmpdir(),
-      `sideport-sqlite-snap-${crypto.randomUUID()}`,
+      `cyf-sqlite-snap-${crypto.randomUUID()}`,
     );
     await fsp.mkdir(snapDir, { recursive: true });
     const snapDbPath = path.join(snapDir, path.basename(dbPath));

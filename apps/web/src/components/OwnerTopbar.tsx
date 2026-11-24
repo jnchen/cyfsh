@@ -1,11 +1,11 @@
-import type { AgentEngineId, EngineHealthStatus } from "@sideport/protocol";
+import type { AgentEngineId, EngineHealthStatus } from "@cyf/protocol";
 import {
   ArrowSquareOut,
   ArrowsClockwise,
   Broadcast,
   Columns,
 } from "@phosphor-icons/react";
-import { EngineHealthCapsule, SideportBrandMark } from "./BrandAndBadges";
+import { EngineHealthCapsule, CyfBrandMark } from "./BrandAndBadges";
 
 export interface OwnerTopbarProps {
   engines: EngineHealthStatus[];
@@ -37,7 +37,7 @@ export function OwnerTopbar({
   return (
     <header className="flex h-[60px] shrink-0 items-center justify-between gap-4 border-b border-zinc-800/80 bg-zinc-950/95 px-4">
       <div className="flex min-w-0 items-center gap-3 overflow-x-auto py-1">
-        <SideportBrandMark />
+        <CyfBrandMark />
         <div className="h-4 w-px shrink-0 bg-zinc-800" aria-hidden="true" />
         <nav
           aria-label="Coding Agent engine health"
@@ -78,7 +78,7 @@ export function OwnerTopbar({
             weight={activeShareCount > 0 ? "fill" : "regular"}
             className={activeShareCount > 0 ? "text-emerald-400" : "text-zinc-400"}
           />
-          <span>Active Sideports</span>
+          <span>Active CYF Links</span>
           <span
             className={`rounded-full px-1.5 py-0.2 font-mono text-[11px] ${
               activeShareCount > 0

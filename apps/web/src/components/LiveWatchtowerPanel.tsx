@@ -6,7 +6,7 @@ import type {
   PendingPermissionRequest,
   ShareRecord,
   WatchtowerSnapshot,
-} from "@sideport/protocol";
+} from "@cyf/protocol";
 import {
   Archive,
   ArrowSquareOut,
@@ -273,9 +273,9 @@ export function LiveWatchtowerPanel({
     return (
       <div className="flex h-full flex-col items-center justify-center p-8 text-center">
         <div className="max-w-xs space-y-2">
-          <p className="text-sm font-semibold text-zinc-200">No active Sideport channels yet</p>
+          <p className="text-sm font-semibold text-zinc-200">No active CYF channels yet</p>
           <p className="text-xs leading-relaxed text-zinc-400">
-            Switch to the Mint Sideport tab to open a zero-trust collaboration link, then monitor
+            Switch to the Mint CYF Link tab to open a zero-trust collaboration link, then monitor
             every prompt, internal thought, and tool guard event here in real time.
           </p>
         </div>
@@ -381,7 +381,7 @@ export function LiveWatchtowerPanel({
         {shares.length > 1 && (
           <div className="flex flex-col gap-1">
             <label htmlFor="watchtower-share-select" className="text-[11px] font-medium text-zinc-300">
-              Monitored Sideport Channel
+              Monitored CYF Channel
             </label>
             <select
               id="watchtower-share-select"
@@ -588,7 +588,7 @@ export function LiveWatchtowerPanel({
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-[10px] font-semibold text-zinc-300">
-                  HOST SESSION XML PAYLOAD (&lt;sideport-handoff&gt;)
+                  HOST SESSION XML PAYLOAD (&lt;cyf-handoff&gt;)
                 </span>
                 <CopyActionButton
                   value={snapshot.handoff.injectionXmlPayload}

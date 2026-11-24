@@ -1,5 +1,5 @@
 {
-  "name": "@sideport/adapters",
+  "name": "@cyf/adapters",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/index.js",
@@ -15,7 +15,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@sideport/discovery": "workspace:*",
-    "@sideport/protocol": "workspace:*"
+    "@cyf/discovery": "workspace:*",
+    "@cyf/protocol": "workspace:*"
   }
 }

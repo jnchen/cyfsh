@@ -11,7 +11,7 @@ import {
   type RuntimeAdapterRegistry,
   type RuntimeInjectedContext,
   type SessionDiscoveryPort,
-} from "@sideport/adapters";
+} from "@cyf/adapters";
 import {
   AgentEngineIdSchema,
   ApprovalDecisionRequestSchema,
@@ -29,7 +29,7 @@ import {
   type ShareRecord,
   type ShareStatus,
   type WatchtowerSnapshot,
-} from "@sideport/protocol";
+} from "@cyf/protocol";
 import { AuditLedger, type StoredShareInternal } from "./audit-ledger.js";
 import { sliceSessionContext } from "./context-slicer.js";
 import {
@@ -46,7 +46,7 @@ import { buildHandoffBundle } from "./handoff-builder.js";
 
 export const GATEWAY_VERSION = "0.1.0";
 
-export interface SideportGatewayOptions {
+export interface CYFGatewayOptions {
   discovery: SessionDiscoveryPort;
   dbPath?: string;
   ledger?: AuditLedger;
@@ -56,19 +56,19 @@ export interface SideportGatewayOptions {
   staticWebDir?: string;
 }
 
-export interface SideportGatewayInstance {
+export interface CYFGatewayInstance {
   app: Hono;
   ledger: AuditLedger;
   adapters: RuntimeAdapterRegistry;
   close: () => Promise<void>;
 }
 
-export interface SideportServerOptions extends SideportGatewayOptions {
+export interface CYFServerOptions extends CYFGatewayOptions {
   port?: number;
   hostname?: string;
 }
 
-export interface StartedSideportServer extends SideportGatewayInstance {
+export interface StartedCYFServer extends CYFGatewayInstance {
   server: ServerType;
   port: number;
   hostname: string;
@@ -141,9 +141,9 @@ async function parseJsonBody(c: Context): Promise<unknown> {
   }
 }
 
-export function createSideportGateway(
-  options: SideportGatewayOptions,
-): SideportGatewayInstance {
+export function createCYFGateway(
+  options: CYFGatewayOptions,
+): CYFGatewayInstance {
   const ledger = options.ledger ?? new AuditLedger(options.dbPath ?? ":memory:");
   const ownsLedger = !options.ledger;
   const adapters =
@@ -222,7 +222,7 @@ export function createSideportGateway(
       return {
         ok: false,
         status: 403,
-        error: "This collaboration sideport has been revoked by the host.",
+        error: "This collaboration cyf has been revoked by the host.",
       };
     }
 
@@ -240,7 +240,7 @@ export function createSideportGateway(
       return {
         ok: false,
         status: 403,
-        error: "This collaboration sideport has expired.",
+        error: "This collaboration cyf has expired.",
       };
     }
 
@@ -400,7 +400,7 @@ export function createSideportGateway(
       eventType: "SHARE_CREATED",
       actor: "OWNER",
       actorLabel: req.hostDisplayName,
-      summary: `Opened ${req.contextMode} sideport on ${sourceSession.engine} (seedCount=${sliced.guestSeedMessages.length})`,
+      summary: `Opened ${req.contextMode} cyf on ${sourceSession.engine} (seedCount=${sliced.guestSeedMessages.length})`,
       detail: {
         contextMode: req.contextMode,
         permissionTier: req.permissionTier,
@@ -799,7 +799,7 @@ export function createSideportGateway(
     }
     if (stored.record.status === "REVOKED") {
       return c.json(
-        { error: "This collaboration sideport has been revoked by the host." },
+        { error: "This collaboration cyf has been revoked by the host." },
         403,
       );
     }
@@ -931,7 +931,7 @@ export function createSideportGateway(
     if (stored.record.status !== "ACTIVE") {
       return c.json(
         {
-          error: `Sideport is currently ${stored.record.status} and cannot accept new messages.`,
+          error: `CYF is currently ${stored.record.status} and cannot accept new messages.`,
         },
         403,
       );
@@ -1027,7 +1027,7 @@ export function createSideportGateway(
         shareId,
         eventType: "TOOL_INTERCEPTED",
         actor: "GUARD",
-        actorLabel: "SideportFailClosedGuard",
+        actorLabel: "CYFFailClosedGuard",
         summary:
           result.guardInterception?.reason ??
           "Blocked restricted guest request via Fail-Closed Guard",
@@ -1167,14 +1167,14 @@ export function createSideportGateway(
   };
 }
 
-export async function startSideportGatewayServer(
-  options: SideportServerOptions,
-): Promise<StartedSideportServer> {
-  const gateway = createSideportGateway(options);
+export async function startCyfGatewayServer(
+  options: CYFServerOptions,
+): Promise<StartedCYFServer> {
+  const gateway = createCYFGateway(options);
   const hostname = options.hostname ?? "127.0.0.1";
   const requestedPort = options.port ?? 4780;
 
-  return new Promise<StartedSideportServer>((resolve) => {
+  return new Promise<StartedCYFServer>((resolve) => {
     const server = serve(
       {
         fetch: gateway.app.fetch,

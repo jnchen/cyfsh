@@ -7,8 +7,8 @@ import {
   type DiscoveredSession,
   type DiscoveredSessionDetail,
   type EngineHealthStatus,
-} from "@sideport/protocol";
-import type { SessionDiscoveryPort } from "@sideport/gateway";
+} from "@cyf/protocol";
+import type { SessionDiscoveryPort } from "@cyf/gateway";
 
 function findBinaryOnPath(binaryName: string): string | undefined {
   const pathEnv = process.env["PATH"] ?? "";
@@ -55,7 +55,7 @@ const BUILTIN_SAMPLE_SESSIONS: readonly DiscoveredSessionDetail[] = [
     engine: "claude-code",
     title: "重构跨境订单幂等锁与超时退款契约",
     workspacePath: process.cwd(),
-    workspaceName: path.basename(process.cwd()) || "sideport-workspace",
+    workspaceName: path.basename(process.cwd()) || "cyf-workspace",
     sourcePath: "sample://claude-code/payment-v2.jsonl",
     messageCount: 3,
     createdAt: "2026-11-24T09:10:00.000Z",
@@ -92,7 +92,7 @@ const BUILTIN_SAMPLE_SESSIONS: readonly DiscoveredSessionDetail[] = [
     engine: "dsh",
     title: "DeepSeek Harness 多源文档检索切片延迟优化",
     workspacePath: process.cwd(),
-    workspaceName: path.basename(process.cwd()) || "sideport-workspace",
+    workspaceName: path.basename(process.cwd()) || "cyf-workspace",
     sourcePath: "sample://dsh/rag-pipeline.jsonl.zst",
     messageCount: 2,
     createdAt: "2026-11-24T08:00:00.000Z",
@@ -183,16 +183,16 @@ function isSessionDiscoveryPort(candidate: unknown): candidate is SessionDiscove
 }
 
 /**
- * Dynamically binds `@sideport/discovery` when implemented, or gracefully
+ * Dynamically binds `@cyf/discovery` when implemented, or gracefully
  * falls back to `BuiltinFallbackDiscovery` when running standalone.
  */
 export async function resolveDiscoveryService(): Promise<SessionDiscoveryPort> {
   try {
-    const discoveryModuleId = "@sideport/" + "discovery";
+    const discoveryModuleId = "@cyf/" + "discovery";
     const mod = (await import(discoveryModuleId)) as Record<string, unknown>;
 
-    const isolatedDemo = process.env["SIDEPORT_ISOLATED_DEMO"] === "1";
-    const emptyRoot = path.join(os.tmpdir(), "sideport-empty-demo-roots");
+    const isolatedDemo = process.env["CYF_ISOLATED_DEMO"] === "1";
+    const emptyRoot = path.join(os.tmpdir(), "cyf-empty-demo-roots");
     const demoOptions = isolatedDemo
       ? {
           roots: {
@@ -227,7 +227,7 @@ export async function resolveDiscoveryService(): Promise<SessionDiscoveryPort> {
       "SessionDiscoveryRegistry",
       "LocalSessionDiscovery",
       "SessionDiscoveryService",
-      "SideportDiscovery",
+      "CyfDiscovery",
     ]) {
       const Ctor = mod[className];
       if (typeof Ctor === "function") {

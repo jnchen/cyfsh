@@ -1,20 +1,22 @@
 {
-  "name": "sideport-monorepo",
+  "name": "cyf-monorepo",
   "version": "0.1.0",
   "private": true,
-  "description": "Open an ephemeral, zero-trust collaboration sideport into local Coding Agent sessions (Claude Code, Codex, OpenCode, Dsh, CodeBuddy).",
+  "description": "Open an ephemeral, zero-trust collaboration cyf into local Coding Agent sessions (Claude Code, Codex, OpenCode, Dsh, CodeBuddy).",
   "license": "MIT",
   "engines": {
     "node": ">=22.5.0",
     "pnpm": ">=9.0.0"
   },
   "scripts": {
-    "build": "pnpm -r --filter ./packages/* build && pnpm --filter @sideport/web build",
+    "build": "pnpm -r --filter ./packages/* build && pnpm --filter @cyf/web build",
     "test": "vitest run",
     "typecheck": "pnpm -r typecheck",
-    "dev:gateway": "pnpm --filter @sideport/cli dev",
-    "dev:web": "pnpm --filter @sideport/web dev",
-    "start": "node packages/cli/dist/bin.js start"
+    "dev:gateway": "pnpm --filter @cyf/cli dev",
+    "dev:web": "pnpm --filter @cyf/web dev",
+    "start": "node scripts/start.mjs start",
+    "doctor": "node scripts/start.mjs doctor",
+    "sessions": "node scripts/start.mjs ls"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

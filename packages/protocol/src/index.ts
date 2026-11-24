@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /**
- * First-wave native Coding Agent engines supported out-of-the-box by Sideport.
+ * First-wave native Coding Agent engines supported out-of-the-box by CYF.
  */
 export const AgentEngineIdSchema = z.enum([
   "claude-code",

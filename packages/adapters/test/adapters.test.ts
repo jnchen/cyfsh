@@ -18,7 +18,7 @@ import {
 const tempDirs: string[] = [];
 
 function createTempWorkspace(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sideport-adapters-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cyf-adapters-test-"));
   tempDirs.push(dir);
   fs.mkdirSync(path.join(dir, "docs"), { recursive: true });
   fs.writeFileSync(path.join(dir, "docs", "prd.md"), "# Order V2 Spec\n", "utf8");
@@ -56,7 +56,7 @@ afterEach(() => {
   }
 });
 
-describe("@sideport/adapters — 5-Engine Launch Specs", () => {
+describe("@cyf/adapters — 5-Engine Launch Specs", () => {
   it("builds ClaudeCodeAdapter stream-json + --strict-mcp-config specs and only forks in Mode C", () => {
     const adapter = new ClaudeCodeAdapter();
 
@@ -74,7 +74,7 @@ describe("@sideport/adapters — 5-Engine Launch Specs", () => {
     expect(modeASpec.strictMcpIsolated).toBe(true);
 
     const settingsFile = modeASpec.generatedFiles.find(
-      (f) => f.relativePath === "sideport-managed-settings.json",
+      (f) => f.relativePath === "cyf-managed-settings.json",
     );
     expect(settingsFile).toBeDefined();
     const parsedSettings = JSON.parse(settingsFile?.content ?? "{}") as {
@@ -148,7 +148,7 @@ describe("@sideport/adapters — 5-Engine Launch Specs", () => {
     );
   });
 
-  it("builds DshAdapter --profile acp + sideport-dsh-guard-patch.yaml overlay", () => {
+  it("builds DshAdapter --profile acp + cyf-dsh-guard-patch.yaml overlay", () => {
     const adapter = new DshAdapter({ dshProfile: "acp" });
     const spec = adapter.buildLaunchSpec(
       makeContext({ engine: "dsh", contextMode: "MODE_A_BLIND_CAPSULE" }),
@@ -160,13 +160,13 @@ describe("@sideport/adapters — 5-Engine Launch Specs", () => {
     expect(spec.args).toContain("--patch");
 
     const patchFile = spec.generatedFiles.find(
-      (f) => f.relativePath === "sideport-dsh-guard-patch.yaml",
+      (f) => f.relativePath === "cyf-dsh-guard-patch.yaml",
     );
     expect(patchFile).toBeDefined();
     expect(patchFile?.content).toContain("inheritUserMcp: false");
     expect(patchFile?.content).toContain("failClosedExitCode: 2");
     expect(patchFile?.content).toContain("- bash");
-    expect(patchFile?.content).toContain("sideport-readonly-guard:");
+    expect(patchFile?.content).toContain("cyf-readonly-guard:");
   });
 
   it("builds CodeBuddyAdapter in-memory zero-footprint spec (--serve --strict-mcp-config --no-session-persistence)", () => {
@@ -183,7 +183,7 @@ describe("@sideport/adapters — 5-Engine Launch Specs", () => {
   });
 });
 
-describe("@sideport/adapters — Real Fail-Closed Hook Execution & Sandbox Triggers", () => {
+describe("@cyf/adapters — Real Fail-Closed Hook Execution & Sandbox Triggers", () => {
   it("enforces Exit Code 2 on malformed JSON, path traversal, sensitive files, and unauthorized writes", () => {
     const ws = createTempWorkspace();
     const guardOutDir = path.join(ws, ".guard-test");

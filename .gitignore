@@ -1,7 +1,7 @@
 node_modules/
 dist/
 *.tsbuildinfo
-.sideport/
+.cyf/
 *.db
 *.db-shm
 *.db-wal

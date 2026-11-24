@@ -2,11 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AgentEngineIdSchema, type AgentEngineId } from "@sideport/protocol";
+import { AgentEngineIdSchema, type AgentEngineId } from "@cyf/protocol";
 import {
-  startSideportGatewayServer,
+  startCyfGatewayServer,
   type SessionDiscoveryPort,
-} from "@sideport/gateway";
+} from "@cyf/gateway";
 import {
   BuiltinFallbackDiscovery,
   resolveDiscoveryService,
@@ -48,12 +48,12 @@ function detectDefaultStaticWebDir(): string | undefined {
 }
 
 function printHelp(io: CliIoStreams): void {
-  io.stdout(`Sideport CLI v${CLI_VERSION} — Zero-Trust Ephemeral Collaboration Gateway`);
+  io.stdout(`CYF (Chat Yourself) CLI v${CLI_VERSION} — Zero-Trust Ephemeral Collaboration Gateway`);
   io.stdout("");
   io.stdout("Usage:");
-  io.stdout("  sideport start [--port 4780] [--host 127.0.0.1] [--db <path>] [--static-dir <dir>]");
-  io.stdout("  sideport ls [--engine <claude-code|codex|opencode|dsh|codebuddy>] [--query <text>]");
-  io.stdout("  sideport doctor");
+  io.stdout("  cyf start [--port 4780] [--host 127.0.0.1] [--db <path>] [--static-dir <dir>]");
+  io.stdout("  cyf ls [--engine <claude-code|codex|opencode|dsh|codebuddy>] [--query <text>]");
+  io.stdout("  cyf doctor");
   io.stdout("");
 }
 
@@ -74,7 +74,7 @@ export async function runDoctorCommand(
   io: CliIoStreams = defaultIo,
 ): Promise<number> {
   const statuses = await discovery.getEngineHealth();
-  io.stdout(`Sideport Engine Health Check (v${CLI_VERSION})`);
+  io.stdout(`CYF Engine Health Check (v${CLI_VERSION})`);
   io.stdout("-".repeat(94));
   io.stdout(
     `${padCell("ENGINE", 14)} ${padCell("DISPLAY NAME", 24)} ${padCell("CLI BINARY", 14)} ${padCell("STORAGE", 12)} ${padCell("SESSIONS", 10)} ROOT`,
@@ -159,22 +159,22 @@ export async function runCli(
 
   if (command === "start") {
     const rest = argv.slice(1);
-    const rawPort = readFlagValue(rest, "--port") ?? process.env["SIDEPORT_PORT"] ?? "4780";
+    const rawPort = readFlagValue(rest, "--port") ?? process.env["CYF_PORT"] ?? "4780";
     const port = Number.parseInt(rawPort, 10);
     if (Number.isNaN(port) || port < 0 || port > 65535) {
       io.stderr(`Invalid --port value: ${rawPort}`);
       return 1;
     }
     const hostname =
-      readFlagValue(rest, "--host") ?? process.env["SIDEPORT_HOST"] ?? "127.0.0.1";
+      readFlagValue(rest, "--host") ?? process.env["CYF_HOST"] ?? "127.0.0.1";
     const dbPath =
       readFlagValue(rest, "--db") ??
-      process.env["SIDEPORT_DB_PATH"] ??
-      path.join(os.homedir(), ".sideport", "sideport-audit.db");
+      process.env["CYF_DB_PATH"] ??
+      path.join(os.homedir(), ".cyf", "cyf-audit.db");
     const staticWebDir =
       readFlagValue(rest, "--static-dir") ?? detectDefaultStaticWebDir();
 
-    const started = await startSideportGatewayServer({
+    const started = await startCyfGatewayServer({
       discovery,
       port,
       hostname,
@@ -182,7 +182,7 @@ export async function runCli(
       staticWebDir,
     });
 
-    io.stdout(`Sideport Zero-Trust Collaboration Gateway v${CLI_VERSION}`);
+    io.stdout(`CYF (Chat Yourself) Zero-Trust Collaboration Gateway v${CLI_VERSION}`);
     io.stdout(`  Owner Studio & API : ${started.url}`);
     io.stdout(`  SQLite Audit Ledger: ${dbPath}`);
     if (staticWebDir) {
@@ -190,7 +190,7 @@ export async function runCli(
     }
 
     const shutdown = async () => {
-      io.stdout("\nShutting down Sideport Gateway...");
+      io.stdout("\nShutting down CYF Gateway...");
       await started.close();
       process.exit(0);
     };
@@ -199,6 +199,6 @@ export async function runCli(
     return 0;
   }
 
-  io.stderr(`Unknown command "${command}". Run "sideport --help" for usage.`);
+  io.stderr(`Unknown command "${command}". Run "cyf --help" for usage.`);
   return 1;
 }

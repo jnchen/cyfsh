@@ -1,9 +1,9 @@
 {
-  "name": "@sideport/cli",
+  "name": "@cyf/cli",
   "version": "0.1.0",
   "type": "module",
   "bin": {
-    "sideport": "./dist/bin.js"
+    "cyf": "./dist/bin.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -13,8 +13,8 @@
     "dev": "node --import tsx ./src/bin.ts start"
   },
   "dependencies": {
-    "@sideport/discovery": "workspace:*",
-    "@sideport/gateway": "workspace:*",
-    "@sideport/protocol": "workspace:*"
+    "@cyf/discovery": "workspace:*",
+    "@cyf/gateway": "workspace:*",
+    "@cyf/protocol": "workspace:*"
   }
 }

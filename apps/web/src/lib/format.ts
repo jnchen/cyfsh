@@ -6,7 +6,7 @@ import {
   type DiscoveredSession,
   type PermissionTier,
   type ShareStatus,
-} from "@sideport/protocol";
+} from "@cyf/protocol";
 
 export const ALL_ENGINE_IDS: readonly AgentEngineId[] = [
   "claude-code",
@@ -295,10 +295,10 @@ export function parseAppRoute(loc: Location = window.location): ParsedAppRoute {
   return { view: "owner" };
 }
 
-const GUEST_SECRET_KEY_PREFIX = "sideport:guest-secret:";
-const OWNER_SECRET_KEY_PREFIX = "sideport:owner-secret:";
-const GUEST_TOKEN_KEY_PREFIX = "sideport:guest-token:";
-const GUEST_NAME_KEY_PREFIX = "sideport:guest-name:";
+const GUEST_SECRET_KEY_PREFIX = "cyf:guest-secret:";
+const OWNER_SECRET_KEY_PREFIX = "cyf:owner-secret:";
+const GUEST_TOKEN_KEY_PREFIX = "cyf:guest-token:";
+const GUEST_NAME_KEY_PREFIX = "cyf:guest-name:";
 
 export function saveOwnerShareSecret(shareId: string, secret: string): void {
   if (!secret) return;

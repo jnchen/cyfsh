@@ -1,4 +1,4 @@
-export type { SessionDiscoveryPort } from "@sideport/adapters";
+export type { SessionDiscoveryPort } from "@cyf/adapters";
 
 export {
   AuditLedger,
@@ -32,11 +32,11 @@ export {
 } from "./handoff-builder.js";
 
 export {
-  createSideportGateway,
+  createCYFGateway,
   GATEWAY_VERSION,
-  startSideportGatewayServer,
-  type SideportGatewayInstance,
-  type SideportGatewayOptions,
-  type SideportServerOptions,
-  type StartedSideportServer,
+  startCyfGatewayServer,
+  type CYFGatewayInstance,
+  type CYFGatewayOptions,
+  type CYFServerOptions,
+  type StartedCYFServer,
 } from "./server.js";

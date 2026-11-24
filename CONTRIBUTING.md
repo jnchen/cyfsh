@@ -1,16 +1,16 @@
-# Contributing to Sideport
+# Contributing to CYF
 
-Thank you for your interest in contributing to **Sideport**! Our goal is to build the definitive open-source, zero-trust collaboration gateway for local Coding Agents.
+Thank you for your interest in contributing to **CYF**! Our goal is to build the definitive open-source, zero-trust collaboration gateway for local Coding Agents.
 
 ## Architecture Overview
 
-Sideport is organized as a strict TypeScript `pnpm` monorepo requiring **Node.js >= 22.5** (leveraging built-in `node:sqlite` for zero C++ compilation friction across Windows, macOS, and Linux):
+CYF is organized as a strict TypeScript `pnpm` monorepo requiring **Node.js >= 22.5** (leveraging built-in `node:sqlite` for zero C++ compilation friction across Windows, macOS, and Linux):
 
 - `packages/protocol`: Canonical Zod schemas, TypeScript contracts, and REST/SSE DTOs. Zero runtime side effects.
 - `packages/discovery`: Local native session discovery scanners (`Claude Code`, `Codex`, `OpenCode`, `Dsh`, `CodeBuddy`), workspace path demanglers, and secret-redacted capsule extractors.
 - `packages/adapters`: Pluggable headless runtime drivers, ACP permission interceptors, Cordis patch overlays, and Fail-Closed `PreToolUse` hook generators.
 - `packages/gateway`: Hono HTTP/SSE server, dual-layer context slicer (`H_view` vs `C_runtime`), capability token broker, and append-only SHA-256 hash-chained SQLite audit ledger.
-- `packages/cli`: Zero-config command-line launcher (`sideport start`, `sideport ls`, `sideport doctor`).
+- `packages/cli`: Zero-config command-line launcher (`cyf start`, `cyf ls`, `cyf doctor`).
 - `apps/web`: React 19 + Tailwind CSS v4 Owner Studio, Live Watchtower, and Colleague Ephemeral Portal.
 
 ## Adding a New Coding Agent Engine

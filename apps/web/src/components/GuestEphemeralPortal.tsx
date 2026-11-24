@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import type { GuestBootstrapView, GuestTurnMessage } from "@sideport/protocol";
+import type { GuestBootstrapView, GuestTurnMessage } from "@cyf/protocol";
 import {
   CheckCircle,
   ClockCountdown,
@@ -31,7 +31,7 @@ import {
   resolveAndCacheGuestSecret,
   saveGuestSessionAuth,
 } from "../lib/format";
-import { EngineBadge, SideportBrandMark } from "./BrandAndBadges";
+import { EngineBadge, CyfBrandMark } from "./BrandAndBadges";
 
 export interface GuestEphemeralPortalProps {
   shareId: string;
@@ -54,9 +54,12 @@ export function GuestEphemeralPortal({
   );
   const [publicMeta, setPublicMeta] = useState<GuestSharePublicMeta | null>(null);
   const [guestToken, setGuestToken] = useState(() => loadGuestSessionAuth(shareId).token);
-  const [guestName, setGuestName] = useState(
-    () => loadGuestSessionAuth(shareId).guestName || "",
-  );
+  const [guestName, setGuestName] = useState(() => {
+    const saved = loadGuestSessionAuth(shareId).guestName;
+    if (saved) return saved;
+    const paramGuest = new URLSearchParams(window.location.search).get("guest");
+    return paramGuest ? paramGuest.trim() : "";
+  });
   const [passcode, setPasscode] = useState("");
   const [bootstrap, setBootstrap] = useState<GuestBootstrapView | null>(null);
   const [joining, setJoining] = useState(false);
@@ -175,12 +178,41 @@ export function GuestEphemeralPortal({
       if (err instanceof ApiHttpError && err.status === 403) {
         setSessionRevoked(true);
       } else {
-        setAuthError(err instanceof Error ? err.message : "Unable to join Sideport session.");
+        setAuthError(err instanceof Error ? err.message : "Unable to join CYF session.");
       }
     } finally {
       setJoining(false);
     }
   };
+
+  const autoJoinAttemptedRef = useRef(false);
+
+  useEffect(() => {
+    if (autoJoinAttemptedRef.current || guestToken || sessionRevoked) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("join") !== "1") return;
+    const cleanName = guestName.trim();
+    const cleanSecret = secret.trim();
+    if (!cleanName || cleanSecret.length < 8) return;
+
+    autoJoinAttemptedRef.current = true;
+    setJoining(true);
+    void authenticateGuestShare(shareId, {
+      secret: cleanSecret,
+      guestName: cleanName,
+    })
+      .then((resp) => {
+        saveGuestSessionAuth(shareId, resp.guestToken, cleanName);
+        setGuestToken(resp.guestToken);
+        setBootstrap(resp.bootstrap);
+      })
+      .catch(() => {
+        // Leave manual Join card visible if auto-join fails
+      })
+      .finally(() => {
+        setJoining(false);
+      });
+  }, [guestName, guestToken, secret, sessionRevoked, shareId]);
 
   const submitMessage = async (contentText: string) => {
     const clean = contentText.trim();
@@ -267,8 +299,8 @@ export function GuestEphemeralPortal({
           </h1>
           <p className="mt-2 text-xs leading-relaxed text-zinc-300">
             {publicMeta?.hostDisplayName
-              ? `${publicMeta.hostDisplayName} has closed this ephemeral Sideport for "${publicMeta.topic ?? shareId}".`
-              : "The session host has closed this ephemeral Sideport and archived the alignment summary."}
+              ? `${publicMeta.hostDisplayName} has closed this ephemeral CYF for "${publicMeta.topic ?? shareId}".`
+              : "The session host has closed this ephemeral CYF and archived the alignment summary."}
           </p>
           <p className="mt-3 font-mono text-[11px] text-zinc-400">
             Thank you for collaborating · Zero local install required
@@ -289,7 +321,7 @@ export function GuestEphemeralPortal({
         }`}
       >
         <header className="flex h-[60px] shrink-0 items-center justify-between border-b border-zinc-800/80 px-4 sm:px-6">
-          <SideportBrandMark compact />
+          <CyfBrandMark compact />
           <div className="flex items-center gap-2">
             <span className="rounded-full border border-emerald-500/35 bg-emerald-950/60 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 whitespace-nowrap">
               ZERO-INSTALL EPHEMERAL PORTAL
@@ -430,7 +462,7 @@ export function GuestEphemeralPortal({
     >
       <header className="flex min-h-[60px] shrink-0 flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 bg-zinc-950/95 px-4 py-2 sm:px-6">
         <div className="flex min-w-0 items-center gap-3">
-          <SideportBrandMark compact />
+          <CyfBrandMark compact />
           <div className="h-4 w-px shrink-0 bg-zinc-800" aria-hidden="true" />
           <div className="min-w-0">
             <h1 className="truncate text-xs font-semibold text-zinc-100 sm:text-sm">

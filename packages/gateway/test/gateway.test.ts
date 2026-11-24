@@ -16,23 +16,23 @@ import {
   type PendingPermissionRequest,
   type ShareRecord,
   type WatchtowerSnapshot,
-} from "@sideport/protocol";
+} from "@cyf/protocol";
 import {
-  createSideportGateway,
+  createCYFGateway,
   sha256Hex,
   type SessionDiscoveryPort,
-  type SideportGatewayInstance,
+  type CYFGatewayInstance,
 } from "../src/index.js";
 import { runCli } from "../../cli/src/index.js";
 
 const tempDirs: string[] = [];
-const activeGateways: SideportGatewayInstance[] = [];
+const activeGateways: CYFGatewayInstance[] = [];
 
 const PRIVATE_COMPLAINT_MARKER = "PRIVATE_HOST_RANT_DO_NOT_LEAK_9981";
 const PRIVATE_SECRET_MARKER = "sk-live-999999999999999999999999";
 
 function makeTempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sideport-gateway-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cyf-gateway-test-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -171,7 +171,7 @@ class FixtureDiscoveryAdapter implements SessionDiscoveryPort {
 }
 
 function setupGateway(withStaticDir = false): {
-  gw: SideportGatewayInstance;
+  gw: CYFGatewayInstance;
   staticDir?: string;
   dbPath: string;
 } {
@@ -184,17 +184,17 @@ function setupGateway(withStaticDir = false): {
     fs.mkdirSync(path.join(staticDir, "assets"), { recursive: true });
     fs.writeFileSync(
       path.join(staticDir, "index.html"),
-      "<!doctype html><html><body>Sideport SPA Root</body></html>",
+      "<!doctype html><html><body>CYF SPA Root</body></html>",
       "utf8",
     );
     fs.writeFileSync(
       path.join(staticDir, "assets", "app.js"),
-      "console.log('sideport-bundle');",
+      "console.log('cyf-bundle');",
       "utf8",
     );
   }
 
-  const gw = createSideportGateway({
+  const gw = createCYFGateway({
     discovery: new FixtureDiscoveryAdapter(dir),
     dbPath,
     staticWebDir: staticDir,
@@ -218,7 +218,7 @@ afterEach(async () => {
   }
 });
 
-describe("@sideport/gateway — Zero-Trust Share Lifecycle & Security Guarantees", () => {
+describe("@cyf/gateway — Zero-Trust Share Lifecycle & Security Guarantees", () => {
   it("serves health and owner discovery endpoints accurately", async () => {
     const { gw } = setupGateway();
 
@@ -559,7 +559,7 @@ describe("@sideport/gateway — Zero-Trust Share Lifecycle & Security Guarantees
       watchSnap.auditEvents.some((e) => e.eventType === "AGENT_THINKING"),
     ).toBe(true);
 
-    // 7. Instant Kill Switch (<500ms) -> 403 on all subsequent guest requests + <sideport-handoff> XML
+    // 7. Instant Kill Switch (<500ms) -> 403 on all subsequent guest requests + <cyf-handoff> XML
     const revokeStart = performance.now();
     const revokeRes = await gw.app.request(
       `/api/owner/shares/${shareId}/revoke`,
@@ -576,8 +576,8 @@ describe("@sideport/gateway — Zero-Trust Share Lifecycle & Security Guarantees
     expect(revokeBody.share.status).toBe("REVOKED");
     expect(revokeBody.handoff.blockedAttempts).toBeGreaterThanOrEqual(1);
     expect(revokeBody.handoff.auditChainValid).toBe(true);
-    expect(revokeBody.handoff.injectionXmlPayload).toContain("<sideport-handoff");
-    expect(revokeBody.handoff.injectionXmlPayload).toContain("</sideport-handoff>");
+    expect(revokeBody.handoff.injectionXmlPayload).toContain("<cyf-handoff");
+    expect(revokeBody.handoff.injectionXmlPayload).toContain("</cyf-handoff>");
 
     // Post-revoke guest requests MUST immediately return 403
     const postRevokeMsg = await gw.app.request(
@@ -624,11 +624,11 @@ describe("@sideport/gateway — Zero-Trust Share Lifecycle & Security Guarantees
     // Static asset + SPA fallback for `/s/:shareId`
     const assetRes = await gw.app.request("/assets/app.js");
     expect(assetRes.status).toBe(200);
-    expect(await assetRes.text()).toContain("sideport-bundle");
+    expect(await assetRes.text()).toContain("cyf-bundle");
 
     const spaFallbackRes = await gw.app.request("/s/shr_demo123");
     expect(spaFallbackRes.status).toBe(200);
-    expect(await spaFallbackRes.text()).toContain("Sideport SPA Root");
+    expect(await spaFallbackRes.text()).toContain("CYF SPA Root");
 
     // Merge workflow check
     const createRes = await gw.app.request("/api/owner/shares", {
@@ -658,7 +658,7 @@ describe("@sideport/gateway — Zero-Trust Share Lifecycle & Security Guarantees
     };
     expect(mergedBody.share.status).toBe("MERGED");
     expect(mergedBody.share.mergeResolution).toBe("SUMMARY_INJECTED");
-    expect(mergedBody.handoff.injectionXmlPayload).toContain("<sideport-handoff");
+    expect(mergedBody.handoff.injectionXmlPayload).toContain("<cyf-handoff");
 
     // CLI doctor & ls commands check
     const outLines: string[] = [];
