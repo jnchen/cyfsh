@@ -17,6 +17,7 @@ import {
   UserCircle,
 } from "@phosphor-icons/react";
 import { formatClockTime } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 import { EngineBadge } from "./BrandAndBadges";
 
 export interface SessionTranscriptPaneProps {
@@ -30,6 +31,7 @@ export interface SessionTranscriptPaneProps {
 }
 
 function MessageTraceDrawer({ message }: { message: DiscoveredMessage }) {
+  const { m } = useI18n();
   const [open, setOpen] = useState(false);
   const hasThinking = Boolean(message.thinkingSummary && message.thinkingSummary.trim().length > 0);
   const toolCount = message.toolCalls?.length ?? 0;
@@ -48,12 +50,12 @@ function MessageTraceDrawer({ message }: { message: DiscoveredMessage }) {
         <span className="inline-flex items-center gap-1.5">
           {open ? <CaretDown size={12} /> : <CaretRight size={12} />}
           <span>
-            Internal Trace
-            {hasThinking ? " · Reasoning Summary" : ""}
-            {toolCount > 0 ? ` · ${toolCount} Tool Call${toolCount > 1 ? "s" : ""}` : ""}
+            {m.transcript.internalTrace}
+            {hasThinking ? m.transcript.reasoningSummary : ""}
+            {toolCount > 0 ? m.transcript.toolCallsCount(toolCount) : ""}
           </span>
         </span>
-        <span className="font-mono text-[10px] text-zinc-400">HOST ONLY</span>
+        <span className="font-mono text-[10px] text-zinc-400">{m.transcript.hostOnly}</span>
       </button>
 
       {open && (
@@ -61,7 +63,7 @@ function MessageTraceDrawer({ message }: { message: DiscoveredMessage }) {
           {hasThinking && (
             <div className="space-y-1">
               <div className="font-mono text-[10px] font-semibold text-zinc-400">
-                THINKING SUMMARY
+                {m.transcript.thinkingSummaryHeader}
               </div>
               <p className="font-mono text-[11px] leading-relaxed text-zinc-300">
                 {message.thinkingSummary}
@@ -72,7 +74,7 @@ function MessageTraceDrawer({ message }: { message: DiscoveredMessage }) {
           {message.toolCalls && message.toolCalls.length > 0 && (
             <div className="space-y-1.5">
               <div className="font-mono text-[10px] font-semibold text-zinc-400">
-                TOOL INVOCATIONS
+                {m.transcript.toolInvocationsHeader}
               </div>
               {message.toolCalls.map((tc, index) => (
                 <div
@@ -87,7 +89,7 @@ function MessageTraceDrawer({ message }: { message: DiscoveredMessage }) {
                   {tc.isSensitive && (
                     <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-950/60 px-2 py-0.5 text-[10px] font-semibold text-rose-300 whitespace-nowrap">
                       <ShieldWarning size={11} />
-                      <span>SENSITIVE STRIPPED</span>
+                      <span>{m.transcript.sensitiveStripped}</span>
                     </span>
                   )}
                 </div>
@@ -109,13 +111,14 @@ export function SessionTranscriptPane({
   onSelectAllMessages,
   onClearSelectedMessages,
 }: SessionTranscriptPaneProps) {
+  const { m } = useI18n();
   const isCherryPick = contextMode === "MODE_B_CHERRY_PICK";
   const selectableCount =
-    session?.messages.filter((m) => m.role === "user" || m.role === "assistant").length ?? 0;
+    session?.messages.filter((msg) => msg.role === "user" || msg.role === "assistant").length ?? 0;
 
   return (
     <section
-      aria-label="Session Transcript and Cherry-Pick Timeline"
+      aria-label={m.transcript.ariaLabel}
       className="flex h-full min-w-0 flex-col border-b border-zinc-800/80 bg-zinc-950 lg:border-r lg:border-b-0"
     >
       {loading ? (
@@ -127,11 +130,8 @@ export function SessionTranscriptPane({
       ) : !session ? (
         <div className="flex flex-1 items-center justify-center p-8 text-center">
           <div className="max-w-sm space-y-2">
-            <p className="text-sm font-semibold text-zinc-200">Select a local native session</p>
-            <p className="text-xs leading-relaxed text-zinc-400">
-              Choose a discovered session on the left to inspect its transcript, review sanitized
-              capsules, or cherry-pick specific turns for a colleague.
-            </p>
+            <p className="text-sm font-semibold text-zinc-200">{m.transcript.selectPromptTitle}</p>
+            <p className="text-xs leading-relaxed text-zinc-400">{m.transcript.selectPromptDesc}</p>
           </div>
         </div>
       ) : (
@@ -153,7 +153,7 @@ export function SessionTranscriptPane({
                 )}
               </div>
               <span className="font-mono text-[11px] text-zinc-400">
-                {session.messages.length} turns indexed
+                {m.transcript.turnsIndexed(session.messages.length)}
               </span>
             </div>
 
@@ -171,10 +171,10 @@ export function SessionTranscriptPane({
             {isCherryPick && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/35 px-3 py-2">
                 <div className="text-xs text-emerald-200">
-                  <span className="font-semibold">Cherry-Pick Active:</span>{" "}
-                  <span className="font-mono font-semibold">{selectedMessageIds.length}</span> of{" "}
-                  <span className="font-mono">{selectableCount}</span> messages selected for
-                  colleague view
+                  <span className="font-semibold">{m.transcript.cherryPickActive}</span>{" "}
+                  <span>
+                    {m.transcript.cherryPickSummary(selectedMessageIds.length, selectableCount)}
+                  </span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -182,14 +182,14 @@ export function SessionTranscriptPane({
                     onClick={onSelectAllMessages}
                     className="rounded-lg border border-emerald-500/40 bg-emerald-950/80 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-900/80 whitespace-nowrap"
                   >
-                    Select All
+                    {m.transcript.selectAll}
                   </button>
                   <button
                     type="button"
                     onClick={onClearSelectedMessages}
                     className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap"
                   >
-                    Clear
+                    {m.common.clear}
                   </button>
                 </div>
               </div>
@@ -218,7 +218,7 @@ export function SessionTranscriptPane({
                       <button
                         type="button"
                         onClick={() => onToggleMessage(msg.id)}
-                        aria-label={`Include message ${idx + 1} in colleague share`}
+                        aria-label={m.transcript.includeMsgAria(idx + 1)}
                         aria-pressed={isChecked}
                         className="mt-0.5 shrink-0 rounded text-zinc-400 transition-colors hover:text-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
                       >
@@ -243,16 +243,16 @@ export function SessionTranscriptPane({
                             {isAssistant ? <Cpu size={11} /> : <UserCircle size={11} />}
                             <span>
                               {msg.role === "user"
-                                ? "HOST PROMPT"
+                                ? m.transcript.roleHost
                                 : msg.role === "assistant"
-                                  ? "AGENT"
-                                  : "SYSTEM"}
+                                  ? m.transcript.roleAgent
+                                  : m.transcript.roleSystem}
                             </span>
                           </span>
                           <span className="font-mono text-[10px] text-zinc-500">#{idx + 1}</span>
                           {selectable && isChecked && (
                             <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
-                              SHARED TO GUEST
+                              {m.transcript.sharedToGuest}
                             </span>
                           )}
                         </div>

@@ -4,12 +4,15 @@
 
 **Stop being a human copy-paste router. Give teammates an ephemeral, zero-trust link to align directly with your Coding Agent.**
 
+[![npm package](https://img.shields.io/badge/npm-%40cyf%2Fcli-10b981.svg)](#1-installation--quick-start)
+[![Node.js >= 22.5](https://img.shields.io/badge/Node.js-%3E%3D22.5%20(native%20sqlite)-18181b.svg)](#1-installation--quick-start)
+[![i18n](https://img.shields.io/badge/i18n-English%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-059669.svg)](#2-usage-guide-3-minute-walkthrough)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](./LICENSE)
-[![Node.js >= 22.5](https://img.shields.io/badge/Node.js-%3E%3D22.5%20(native%20sqlite)-18181b.svg)](#1-installation-guide)
-[![TypeScript Strict](https://img.shields.io/badge/TypeScript-5.8%20Strict-059669.svg)](#architecture)
-[![Engines](https://img.shields.io/badge/Native%20Engines-Claude%20Code%20%7C%20Codex%20%7C%20OpenCode%20%7C%20Dsh%20%7C%20CodeBuddy-10b981.svg)](#native-local-session-discovery)
+[![Engines](https://img.shields.io/badge/Native%20Engines-Claude%20Code%20%7C%20Codex%20%7C%20OpenCode%20%7C%20Dsh%20%7C%20CodeBuddy-10b981.svg)](#4-native-local-session-discovery-matrix)
 
 [中文文档 (README.md)](./README.md) · [Architecture Blueprint](./docs/05-opensource-blueprint.md) · [Full Research Report](./docs/REPORT.md) · [Contributing](./CONTRIBUTING.md)
+
+<br />
 
 ![CYF Live Workflow Demo](./docs/assets/cyf-workflow-demo.gif)
 
@@ -19,60 +22,75 @@
 
 ## Why CYF (Chat Yourself)?
 
-Specs, PRDs, and edge-case rules are increasingly drafted and iterated inside local Coding Agents (**Claude Code**, **Codex**, **OpenCode**, **Dsh**, **CodeBuddy**). Yet whenever a PM, designer, or frontend/backend peer needs to align on details, **you end up relaying messages back and forth between chat apps and your terminal**.
+Specs, PRDs, and edge-case rules are increasingly drafted and iterated inside local Coding Agents (**Claude Code**, **Codex**, **OpenCode**, **Dsh**, **CodeBuddy**). Yet whenever a PM, designer, or frontend/backend colleague needs to align on details, **you end up relaying messages back and forth between chat apps and your terminal**.
 
 **CYF (Chat Yourself)** lets you mint a temporary, revocable browser link from any existing local session:
-- **Zero-Wrapper Native Session Discovery**: Scans your existing local disk sessions across all 5 Coding Agents in `<100ms` — no wrapper CLI required while you code.
-- **Dual-Layer Context Slicing ($H_{\text{view}}$ vs $C_{\text{runtime}}$)**: Hide raw history (Mode A) or cherry-pick specific messages (Mode B) while seeding a clean shadow session with an owner-approved **Sanitized Context Capsule** — physically immune to prompt-extraction of unshared history.
-- **Zero-Trust Sandbox & Live Watchtower**: Fragment Capability URLs (`/s/:shareId#<secret>`), `--strict-mcp-config` credential stripping, Fail-Closed `PreToolUse` (`Exit Code 2`) hooks, real-time **Owner-in-the-Loop** approval cards, SHA-256 hash-chained SQLite audit logs, `<500ms` **Kill Switch**, and one-click `<cyf-handoff>` summary merge-back.
+- **Zero-Wrapper Native Session Discovery**: Scans your existing local disk sessions across all 5 Coding Agents in `<100ms` — keep using your favorite CLI directly without wrappers.
+- **Dual-Layer Context Slicing ($H_{\text{view}}$ vs $C_{\text{runtime}}$)**: Hide raw history (**Mode A**) or cherry-pick specific messages (**Mode B**) while seeding a clean shadow session with an owner-approved **Sanitized Spec Capsule** — physically immune to prompt-extraction of unshared history.
+- **Zero-Install Bilingual Portal & 3 Defense Lines**: Colleagues open `/s/:shareId#<secret>` in any desktop or mobile browser (with built-in **`中文 / EN`** language switching), backed by `--strict-mcp-config` credential stripping and Fail-Closed `PreToolUse` (`Exit Code 2`) guardrails.
+- **Live Watchtower & One-Click Merge-Back**: Real-time **Owner-in-the-Loop** approval cards, owner-only hidden Agent reasoning, SHA-256 hash-chained SQLite audit logs, `<500ms` **Kill Switch**, and structured `<cyf-handoff>` summary merge-back.
 
 ---
 
-## 1. Installation Guide
+## 1. Installation & Quick Start
 
 ### Prerequisites
-- **Node.js `>= 22.5.0`** (uses Node's built-in `node:sqlite` — zero `node-gyp` or C++ compiler setup on Windows, macOS, and Linux)
-- **pnpm `>= 9.0.0`** (`corepack enable pnpm` or `npm install -g pnpm`)
+- **Node.js `>= 22.5.0`** (uses Node's built-in `node:sqlite` — zero `node-gyp`, Python, or C++ compiler setup across Windows, macOS, and Linux)
 
-### Install & Build
+### Option A: Zero-Install Launch via `npx` (Fastest)
 
 ```bash
-git clone <your-repo-url> cyf
-cd cyf
+npx @cyf/cli start
+```
 
-# Install workspace dependencies & build all packages + Web Studio
-pnpm install
-pnpm build
+### Option B: Global CLI Installation (Recommended)
+
+```bash
+# Install globally with npm (or: pnpm add -g @cyf/cli)
+npm install -g @cyf/cli
+
+# Launch CYF Studio & local zero-trust gateway from anywhere
+cyf start
+```
+
+### CLI Reference
+
+```bash
+cyf start                                      # Start CYF Web Studio & Gateway (default http://127.0.0.1:4780)
+cyf start --host 0.0.0.0 --port 4780           # Bind to LAN interface for colleagues on the same network
+cyf doctor                                     # Inspect local installation & session storage across all 5 engines
+cyf ls                                         # List all auto-discovered local Coding Agent sessions
+cyf ls --engine claude-code --query webhook    # Filter discovered local sessions by engine and keyword
 ```
 
 ---
 
-## 2. Quick Usage Guide (3 Minutes)
+## 2. Usage Guide (3-Minute Walkthrough)
 
-### Step 1: Start CYF Studio & Gateway
-```bash
-pnpm start
-```
-Open **`http://127.0.0.1:4780`** in your browser. (`pnpm start` automatically builds on first run if needed. You can also run `pnpm doctor` or `pnpm sessions` in the terminal to inspect discovered local sessions.)
+### Step 1: Open CYF Studio
+After running `cyf start` (or `npx @cyf/cli start`), open **`http://127.0.0.1:4780`** in your browser.
+> Both Owner Studio and Colleague Portal auto-detect your browser locale and include a **`中文 / EN`** toggle in the top bar (as well as `?lang=en` / `?lang=zh` URL overrides).
 
-### Step 2: Pick a Session & Mint a CYF Link
-1. Select any auto-discovered session from **Claude Code**, **Codex**, **OpenCode**, **Dsh**, or **CodeBuddy** in the left pane.
+### Step 2: Select a Session & Mint an Ephemeral Link
+1. Pick any auto-discovered session from **Claude Code**, **Codex**, **OpenCode**, **Dsh**, or **CodeBuddy** in **Local Native Sessions** (5 realistic cross-engine sample sessions are included automatically if your disk has no history yet).
 2. Choose a **Context Slicing Mode** on the right:
-   - **Mode A (Default · Blind Spec Capsule)**: Colleague sees zero prior chat history; Agent receives your reviewed spec summary.
-   - **Mode B (Cherry-Pick Slice)**: Check specific messages in the middle timeline to reveal as read-only starter context.
-3. Click **Mint CYF Link** and copy the generated `/s/<shareId>#<secret>` URL.
-   > **Sharing across networks**: For LAN colleagues, bind with `pnpm start -- --host 0.0.0.0`. For remote colleagues without VPN, expose port `4780` with a temporary tunnel such as `cloudflared tunnel --url http://127.0.0.1:4780`.
+   - **Mode A · Blind Spec Capsule (Default)**: Colleague sees zero prior chat history; a clean shadow session receives your reviewed spec summary.
+   - **Mode B · Cherry-Pick Slice**: Check specific messages in the center timeline to share as read-only context excerpts.
+   - **Mode C · Native Full Fork**: Invoke native `--fork-session` / `thread/fork` for trusted engineering peers.
+   - **Mode D · Clean Room Interview**: Fresh zero-context requirements discovery session.
+3. Click **Mint CYF Link** and send the generated `/s/<shareId>#<secret>` link to your colleague (or click **Split Guest Portal** in the top bar to test side-by-side).
+   > **Sharing across machines**: On the same LAN, start with `cyf start --host 0.0.0.0 --port 4780` and share your LAN IP URL. For remote teammates without VPN, run `cloudflared tunnel --url http://127.0.0.1:4780` (or `tailscale funnel 4780`) — the `#secret` fragment stays client-side and never hits proxy access logs.
 
 ### Step 3: Colleague Chats Directly ("Chat Yourself")
-Your colleague opens the link in any desktop or mobile browser (zero install), enters their name, and discusses edge cases directly with the sandboxed shadow Agent.
+Your colleague opens the link in any desktop or mobile browser (zero install, instant **`中文 / EN`** toggle), enters their name/role, and aligns on edge cases directly with the sandboxed shadow Agent.
 
 ### Step 4: Audit, Approve, Close & Merge Back
-1. Switch to **Live Watchtower** to inspect live prompts, **owner-only hidden Agent reasoning**, and SHA-256 hash-chained audit events, or approve grey-zone requests (`Allow Once` / `Reject`).
-2. When alignment is done, click **Kill Switch · Close Share** (`<500ms` revocation) and copy or inject the structured `<cyf-handoff>` summary back into your primary Coding Agent session.
+1. Open **Live Watchtower** to monitor live prompts, **owner-only Agent internal reasoning**, and SHA-256 hash-chained audit records; approve or reject grey-zone requests (`Allow Once` / `Reject`) or send private **Owner Whispers**.
+2. Once aligned, click **Kill Switch · Close Share** (`<500ms` revocation) and copy the structured `<cyf-handoff>` XML summary back into your host Coding Agent session.
 
 ---
 
-## Product Gallery
+## 3. Product Gallery
 
 | 1. Auto-Discovery & Blind Spec Capsule | 2. Mode B Cherry-Pick History Slice |
 | :---: | :---: |
@@ -90,17 +108,53 @@ Your colleague opens the link in any desktop or mobile browser (zero install), e
 
 ---
 
-## Verification & Automated npm Release (CI/CD)
+## 4. Native Local Session Discovery Matrix
 
-```bash
-pnpm typecheck         # Strict TypeScript check across all 6 packages/apps (zero `any`)
-pnpm test              # 19/19 Vitest unit & integration tests
-pnpm build             # Production build for all packages + Vite Web Studio
-pnpm release:dry-run   # Verify topological @cyf/* npm tarballs & embedded Web Studio bundle
-```
+| Engine | Ecosystem | Default Local Session Storage | Shadow Isolation & Guardrail Mechanism |
+| :--- | :--- | :--- | :--- |
+| **Claude Code** | Anthropic | `~/.claude/projects/<encoded-cwd>/<id>.jsonl` | `stream-json` · `--fork-session` (Mode C) · `--strict-mcp-config` + `PreToolUse` (`Exit 2`) |
+| **Codex CLI** | OpenAI | `$CODEX_HOME/sessions/YYYY/MM/DD/*.jsonl` | `codex app-server` JSON-RPC · `thread/start(ephemeral)` / `thread/fork` · `read-only` sandbox |
+| **OpenCode** | SST / OpenCode | `opencode.db` SQLite (`project`/`session`/`message`/`part`) | `opencode serve` REST+SSE (`POST /session/:id/fork`) & `opencode acp` permission broker |
+| **Dsh** | DeepSeek Harness | `$DSH_HOME/sessions/` (JSONL / Zstd frames & Cordis SQLite) | `dsh --profile acp\|sdk` + dynamic `dsh --patch <guard.yaml>` Cordis read-only overlay |
+| **CodeBuddy** | Tencent Cloud | `$CODEBUDDY_CONFIG_DIR/projects/<mangled-cwd>/<id>.jsonl` | `codebuddy --serve --strict-mcp-config --no-session-persistence` in-memory branch |
+
+---
+
+## 5. Architecture Docs & Automated npm Release (CI/CD)
 
 - **CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml))**: Runs cross-OS (`ubuntu` / `macos` / `windows`) build, strict typecheck, test suite, and `release:dry-run` tarball verification on every push and PR.
-- **Automated npm Publish ([`.github/workflows/release-npm.yml`](./.github/workflows/release-npm.yml))**: Add `NPM_TOKEN` in **GitHub Settings → Secrets → Actions** (or configure npm OIDC Trusted Publishing), then push a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or trigger **Release to npm** via `workflow_dispatch` to automatically embed the compiled Web Studio into `@cyf/cli`, rewrite `workspace:*` dependencies, publish `@cyf/*` with provenance, and create a GitHub Release.
+- **Automated npm Publish ([`.github/workflows/release-npm.yml`](./.github/workflows/release-npm.yml))**: Configure `NPM_TOKEN` in **GitHub Settings → Secrets → Actions** (or npm OIDC Trusted Publishing), then push a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or run the **Release to npm** workflow manually to embed the compiled Web Studio into `@cyf/cli` and publish `@cyf/*` in topological order.
+
+---
+
+## 6. Local Development from Source (`pnpm start`)
+
+To clone the repository, customize CYF locally, or contribute to the codebase, install **Node.js `>= 22.5.0`** and **pnpm `>= 9.0.0`** (`corepack enable pnpm`):
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/<your-org>/cyf.git
+cd cyf
+
+# 2. Install workspace dependencies
+pnpm install
+
+# 3. Build (automatic on first run) & launch CYF Studio at http://127.0.0.1:4780
+pnpm start
+```
+
+### Developer Scripts
+
+```bash
+pnpm start              # Auto-build (if needed) and start CYF Studio + Gateway
+pnpm dev                # Run Gateway watch mode + Vite HMR dev server in parallel
+pnpm doctor             # Run 5-engine health check directly from source
+pnpm sessions           # List discovered local sessions directly from source
+pnpm build              # Production build for all packages + Vite Web Studio
+pnpm typecheck          # Strict TypeScript 5.8 check across all packages (zero `any`)
+pnpm test               # Run Vitest unit & security integration test suites
+pnpm release:dry-run    # Verify topological @cyf/* npm tarballs & embedded Web Studio bundle
+```
 
 ## License
 

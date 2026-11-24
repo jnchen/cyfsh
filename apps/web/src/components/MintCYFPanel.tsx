@@ -13,7 +13,8 @@ import {
   ShieldWarning,
   Sliders,
 } from "@phosphor-icons/react";
-import { CONTEXT_MODE_META, PERMISSION_TIER_META } from "../lib/format";
+import { getContextModeMeta, getPermissionTierMeta } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 
 export interface MintCYFPanelProps {
   session: DiscoveredSessionDetail | null;
@@ -52,6 +53,8 @@ export function MintCYFPanel({
   mintError,
   onMintShare,
 }: MintCYFPanelProps) {
+  const { locale, m } = useI18n();
+
   const [topicOverride, setTopicOverride] = useState<string | null>(null);
   const [lastSessionId, setLastSessionId] = useState<string | null>(session?.id ?? null);
   const [hostDisplayName, setHostDisplayName] = useState("Alex Chen");
@@ -75,23 +78,21 @@ export function MintCYFPanel({
     setValidationError(null);
 
     if (!session) {
-      setValidationError("Select a discovered session from the left explorer first.");
+      setValidationError(m.mint.errSelectSession);
       return;
     }
     const cleanTopic = effectiveTopic.trim();
     if (cleanTopic.length < 2) {
-      setValidationError("Topic must be at least 2 characters.");
+      setValidationError(m.mint.errTopicShort);
       return;
     }
     const cleanHost = hostDisplayName.trim();
     if (cleanHost.length < 1) {
-      setValidationError("Host display name is required.");
+      setValidationError(m.mint.errHostRequired);
       return;
     }
     if (contextMode === "MODE_B_CHERRY_PICK" && selectedMessageIds.length === 0) {
-      setValidationError(
-        "Select at least one message in the center transcript timeline for Mode B, or switch to Mode A.",
-      );
+      setValidationError(m.mint.errPickMessage);
       return;
     }
 
@@ -124,7 +125,7 @@ export function MintCYFPanel({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5 sm:col-span-2">
           <label htmlFor="mint-topic" className="text-xs font-medium text-zinc-200">
-            Alignment Topic
+            {m.mint.topicLabel}
           </label>
           <input
             id="mint-topic"
@@ -133,14 +134,14 @@ export function MintCYFPanel({
             maxLength={160}
             value={effectiveTopic}
             onChange={(e) => setTopicOverride(e.target.value)}
-            placeholder="e.g. Confirm Stripe webhook proration edge cases"
+            placeholder={m.mint.topicPlaceholder}
             className="h-9 rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
           />
         </div>
 
         <div className="flex flex-col gap-1.5 sm:col-span-2">
           <label htmlFor="mint-host" className="text-xs font-medium text-zinc-200">
-            Host Attribution Name
+            {m.mint.hostLabel}
           </label>
           <input
             id="mint-host"
@@ -149,7 +150,7 @@ export function MintCYFPanel({
             maxLength={64}
             value={hostDisplayName}
             onChange={(e) => setHostDisplayName(e.target.value)}
-            placeholder="Your name shown to colleague"
+            placeholder={m.mint.hostPlaceholder}
             className="h-9 rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
           />
         </div>
@@ -157,15 +158,13 @@ export function MintCYFPanel({
 
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-zinc-200">
-            Dual-Layer Context Slicing Mode
-          </span>
+          <span className="text-xs font-semibold text-zinc-200">{m.mint.slicingHeading}</span>
           <span className="font-mono text-[10px] text-zinc-400">H_view / C_runtime</span>
         </div>
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {ORDERED_MODES.map((modeKey) => {
-            const meta = CONTEXT_MODE_META[modeKey];
+            const meta = getContextModeMeta(modeKey, locale);
             const active = contextMode === modeKey;
             const isFullFork = modeKey === "MODE_C_FULL_FORK";
 
@@ -197,7 +196,7 @@ export function MintCYFPanel({
                       }`}
                     >
                       {modeKey === "MODE_B_CHERRY_PICK"
-                        ? `${selectedMessageIds.length} Picked`
+                        ? m.mint.pickedCount(selectedMessageIds.length)
                         : meta.badge}
                     </span>
                   </div>
@@ -220,16 +219,16 @@ export function MintCYFPanel({
         <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/45 bg-amber-950/35 p-3 text-xs text-amber-200">
           <ShieldWarning size={16} weight="duotone" className="mt-0.5 shrink-0 text-amber-400" />
           <div className="leading-relaxed">
-            <span className="font-semibold">Trusted Peer Notice:</span> Mode C invokes native{" "}
+            <span className="font-semibold">{m.mint.trustedPeerTitle}</span>{" "}
+            {m.mint.trustedPeerPrefix}{" "}
             <code className="rounded bg-amber-950/80 px-1 py-0.5 font-mono text-[11px]">
               --fork-session
             </code>{" "}
-            or{" "}
+            {m.mint.trustedPeerMid}{" "}
             <code className="rounded bg-amber-950/80 px-1 py-0.5 font-mono text-[11px]">
               thread/fork
             </code>
-            . Earlier host context remains reachable inside agent memory. Use Mode A or Mode B when
-            sharing across roles.
+            {m.mint.trustedPeerSuffix}
           </div>
         </div>
       )}
@@ -238,7 +237,7 @@ export function MintCYFPanel({
         <div className="space-y-1.5 rounded-xl border border-zinc-800/90 bg-zinc-950/75 p-3">
           <div className="flex items-center justify-between gap-2">
             <label htmlFor="mint-capsule" className="text-xs font-semibold text-zinc-200">
-              Sanitized Requirement Spec Capsule
+              {m.mint.capsuleLabel}
             </label>
             <button
               type="button"
@@ -246,36 +245,31 @@ export function MintCYFPanel({
               className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-300 hover:border-zinc-700 hover:text-zinc-100 whitespace-nowrap"
             >
               <ArrowsCounterClockwise size={12} />
-              <span>Reset Capsule</span>
+              <span>{m.mint.resetCapsule}</span>
             </button>
           </div>
-          <p className="text-[11px] text-zinc-400">
-            Injected into a clean shadow session so the agent understands project constraints
-            without exposing raw host chat history.
-          </p>
+          <p className="text-[11px] text-zinc-400">{m.mint.capsuleDesc}</p>
           <textarea
             id="mint-capsule"
             rows={5}
             maxLength={12000}
             value={approvedCapsule}
             onChange={(e) => onApprovedCapsuleChange(e.target.value)}
-            placeholder="Describe approved architecture facts, constraints, and questions for your colleague..."
+            placeholder={m.mint.capsulePlaceholder}
             className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
           />
           <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
-            <span>Physical Prompt-Extraction Immunity Active</span>
-            <span>{approvedCapsule.length} / 12000 chars</span>
+            <span>{m.mint.immunityActive}</span>
+            <span>{m.mint.charsCount(approvedCapsule.length)}</span>
           </div>
         </div>
       )}
 
       <div className="space-y-2">
-        <span className="block text-xs font-semibold text-zinc-200">
-          Sandbox & Permission Tier
-        </span>
+        <span className="block text-xs font-semibold text-zinc-200">{m.mint.tierHeading}</span>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {ORDERED_TIERS.map((tierKey) => {
-            const meta = PERMISSION_TIER_META[tierKey];
+            const meta = getPermissionTierMeta(tierKey, locale);
             const active = permissionTier === tierKey;
             return (
               <button
@@ -307,17 +301,13 @@ export function MintCYFPanel({
       <div className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-3">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
           <Sliders size={14} className="text-emerald-400" />
-          <span>Runtime Guardrails & Ephemeral Quota</span>
+          <span>{m.mint.guardrailsHeading}</span>
         </div>
 
         <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-zinc-800/70 bg-zinc-900/50 px-3 py-2">
           <div className="min-w-0">
-            <div className="text-xs font-medium text-zinc-200">
-              Owner Live Approval on Grey-Zone Commands
-            </div>
-            <div className="text-[11px] text-zinc-400">
-              Holds commands like test suites in Watchtower for explicit Allow Once or Reject
-            </div>
+            <div className="text-xs font-medium text-zinc-200">{m.mint.greyZoneTitle}</div>
+            <div className="text-[11px] text-zinc-400">{m.mint.greyZoneDesc}</div>
           </div>
           <input
             type="checkbox"
@@ -329,12 +319,8 @@ export function MintCYFPanel({
 
         <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-zinc-800/70 bg-zinc-900/50 px-3 py-2">
           <div className="min-w-0">
-            <div className="text-xs font-medium text-zinc-200">
-              Redact Raw Tool Payloads & Strip Private MCP
-            </div>
-            <div className="text-[11px] text-zinc-400">
-              Enforces --strict-mcp-config and Fail-Closed PreToolUse / Cordis guard hooks
-            </div>
+            <div className="text-xs font-medium text-zinc-200">{m.mint.redactTitle}</div>
+            <div className="text-[11px] text-zinc-400">{m.mint.redactDesc}</div>
           </div>
           <input
             type="checkbox"
@@ -347,7 +333,7 @@ export function MintCYFPanel({
         <div className="grid grid-cols-3 gap-2 pt-1">
           <div className="flex flex-col gap-1">
             <label htmlFor="mint-max-turns" className="text-[11px] font-medium text-zinc-300">
-              Max Turns
+              {m.mint.maxTurnsLabel}
             </label>
             <input
               id="mint-max-turns"
@@ -362,7 +348,7 @@ export function MintCYFPanel({
 
           <div className="flex flex-col gap-1">
             <label htmlFor="mint-ttl" className="text-[11px] font-medium text-zinc-300">
-              TTL (Min)
+              {m.mint.ttlLabel}
             </label>
             <input
               id="mint-ttl"
@@ -381,7 +367,7 @@ export function MintCYFPanel({
               className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-300"
             >
               <LockKey size={11} className="text-zinc-400" />
-              <span>Passcode</span>
+              <span>{m.mint.passcodeLabel}</span>
             </label>
             <input
               id="mint-passcode"
@@ -389,7 +375,7 @@ export function MintCYFPanel({
               maxLength={32}
               value={passcode}
               onChange={(e) => setPasscode(e.target.value)}
-              placeholder="Optional"
+              placeholder={m.mint.passcodePlaceholder}
               className="h-8 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none"
             />
           </div>
@@ -413,12 +399,12 @@ export function MintCYFPanel({
         {minting ? (
           <>
             <ShieldCheck size={17} weight="bold" className="animate-pulse" />
-            <span>Minting CYF...</span>
+            <span>{m.mint.mintingBtn}</span>
           </>
         ) : (
           <>
             <CheckCircle size={17} weight="bold" />
-            <span>Mint CYF Link</span>
+            <span>{m.mint.mintBtn}</span>
           </>
         )}
       </button>

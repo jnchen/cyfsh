@@ -8,6 +8,8 @@ import {
   type ShareStatus,
 } from "@cyf/protocol";
 
+export type Locale = "zh-CN" | "en";
+
 export const ALL_ENGINE_IDS: readonly AgentEngineId[] = [
   "claude-code",
   "codex",
@@ -115,6 +117,46 @@ export const CONTEXT_MODE_META: Record<ContextMode, ContextModeMeta> = {
   },
 };
 
+const CONTEXT_MODE_META_ZH: Record<ContextMode, ContextModeMeta> = {
+  MODE_A_BLIND_CAPSULE: {
+    mode: "MODE_A_BLIND_CAPSULE",
+    code: "MODE A",
+    title: "盲盒规格胶囊",
+    badge: "默认安全",
+    guestViewSummary: "同事端不显示任何历史对话记录",
+    runtimeContextSummary: "全新影子会话仅注入已审阅的脱敏规格胶囊",
+  },
+  MODE_B_CHERRY_PICK: {
+    mode: "MODE_B_CHERRY_PICK",
+    code: "MODE B",
+    title: "按条勾选历史",
+    badge: "选择透出",
+    guestViewSummary: "同事端仅展示已勾选的历史消息片段",
+    runtimeContextSummary: "全新影子会话注入勾选消息与脱敏规格胶囊",
+  },
+  MODE_C_FULL_FORK: {
+    mode: "MODE_C_FULL_FORK",
+    code: "MODE C",
+    title: "原生完整分支",
+    badge: "可信研发",
+    guestViewSummary: "同事端显示脱敏后的历史对话时间线",
+    runtimeContextSummary: "调用原生 --fork-session / thread/fork 继承完整记忆",
+    cautionNote: "智能体运行时仍可访问完整历史记忆，请仅对同组可信研发同事开启。",
+  },
+  MODE_D_CLEAN_INTERVIEW: {
+    mode: "MODE_D_CLEAN_INTERVIEW",
+    code: "MODE D",
+    title: "洁净室需求访谈",
+    badge: "零上下文",
+    guestViewSummary: "同事端仅显示议题说明，零先验引导",
+    runtimeContextSummary: "全新空白会话，不注入任何历史上下文",
+  },
+};
+
+export function getContextModeMeta(mode: ContextMode, locale: Locale = "en"): ContextModeMeta {
+  return locale === "zh-CN" ? CONTEXT_MODE_META_ZH[mode] : CONTEXT_MODE_META[mode];
+}
+
 export interface PermissionTierMeta {
   tier: PermissionTier;
   code: string;
@@ -140,17 +182,41 @@ export const PERMISSION_TIER_META: Record<PermissionTier, PermissionTierMeta> = 
   },
 };
 
-export function formatRelativeTime(iso: string): string {
+const PERMISSION_TIER_META_ZH: Record<PermissionTier, PermissionTierMeta> = {
+  TIER_1_DISCUSS_AND_DRAFT: {
+    tier: "TIER_1_DISCUSS_AND_DRAFT",
+    code: "TIER 1",
+    title: "纯讨论与草稿锁",
+    summary: "仓库只读检索 + 虚拟草稿区缓存，物理阻断源码写入与终端命令执行。",
+    guardTag: "只读 + 草稿锁",
+  },
+  TIER_2_WORKTREE_SANDBOX: {
+    tier: "TIER_2_WORKTREE_SANDBOX",
+    code: "TIER 2",
+    title: "隔离 Worktree 沙箱",
+    summary: "独立临时 Git Worktree 隔离运行，灰区命令须经主人实时在线审批。",
+    guardTag: "Worktree 隔离 + 审批",
+  },
+};
+
+export function getPermissionTierMeta(
+  tier: PermissionTier,
+  locale: Locale = "en",
+): PermissionTierMeta {
+  return locale === "zh-CN" ? PERMISSION_TIER_META_ZH[tier] : PERMISSION_TIER_META[tier];
+}
+
+export function formatRelativeTime(iso: string, locale: Locale = "en"): string {
   const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return "recent";
+  if (Number.isNaN(ts)) return locale === "zh-CN" ? "刚刚" : "recent";
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 45) return "just now";
+  if (diffSec < 45) return locale === "zh-CN" ? "刚刚" : "just now";
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
+  if (diffMin < 60) return locale === "zh-CN" ? `${diffMin} 分钟前` : `${diffMin}m ago`;
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
+  if (diffHr < 24) return locale === "zh-CN" ? `${diffHr} 小时前` : `${diffHr}h ago`;
   const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 30) return `${diffDay}d ago`;
+  if (diffDay < 30) return locale === "zh-CN" ? `${diffDay} 天前` : `${diffDay}d ago`;
   return new Date(ts).toISOString().slice(0, 10);
 }
 
@@ -164,7 +230,11 @@ export function formatClockTime(iso: string): string {
   return `${hh}:${mm}:${ss}`;
 }
 
-export function formatCountdown(expiresAtIso: string, nowMs: number = Date.now()): {
+export function formatCountdown(
+  expiresAtIso: string,
+  nowMs: number = Date.now(),
+  locale: Locale = "en",
+): {
   label: string;
   expired: boolean;
   urgent: boolean;
@@ -175,7 +245,11 @@ export function formatCountdown(expiresAtIso: string, nowMs: number = Date.now()
   }
   const remainingSec = Math.floor((target - nowMs) / 1000);
   if (remainingSec <= 0) {
-    return { label: "Expired", expired: true, urgent: true };
+    return {
+      label: locale === "zh-CN" ? "已过期" : "Expired",
+      expired: true,
+      urgent: true,
+    };
   }
   const hours = Math.floor(remainingSec / 3600);
   const mins = Math.floor((remainingSec % 3600) / 60);
@@ -194,39 +268,43 @@ export function formatCountdown(expiresAtIso: string, nowMs: number = Date.now()
   };
 }
 
-export function formatShareStatusLabel(status: ShareStatus): {
+export function formatShareStatusLabel(
+  status: ShareStatus,
+  locale: Locale = "en",
+): {
   label: string;
   pillClass: string;
 } {
+  const isZh = locale === "zh-CN";
   switch (status) {
     case "ACTIVE":
       return {
-        label: "ACTIVE",
+        label: isZh ? "进行中" : "ACTIVE",
         pillClass: "border-emerald-500/40 bg-emerald-950/70 text-emerald-300",
       };
     case "AWAITING_APPROVAL":
       return {
-        label: "AWAITING APPROVAL",
+        label: isZh ? "等待主人审批" : "AWAITING APPROVAL",
         pillClass: "border-amber-500/50 bg-amber-950/70 text-amber-300",
       };
     case "PAUSED":
       return {
-        label: "PAUSED",
+        label: isZh ? "已暂停" : "PAUSED",
         pillClass: "border-amber-500/40 bg-amber-950/50 text-amber-200",
       };
     case "REVOKED":
       return {
-        label: "CLOSED",
+        label: isZh ? "已关闭" : "CLOSED",
         pillClass: "border-rose-500/40 bg-rose-950/60 text-rose-300",
       };
     case "MERGED":
       return {
-        label: "MERGED",
+        label: isZh ? "已回流主会话" : "MERGED",
         pillClass: "border-emerald-500/40 bg-emerald-950/50 text-emerald-200",
       };
     case "ARCHIVED":
       return {
-        label: "ARCHIVED",
+        label: isZh ? "已归档" : "ARCHIVED",
         pillClass: "border-zinc-700 bg-zinc-900 text-zinc-400",
       };
   }

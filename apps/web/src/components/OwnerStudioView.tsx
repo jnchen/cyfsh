@@ -25,6 +25,7 @@ import {
   subscribeWatchtowerStream,
 } from "../lib/api";
 import { buildFullShareUrl, getOwnerShareSecret } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 import { GuestEphemeralPortal } from "./GuestEphemeralPortal";
 import { LiveWatchtowerPanel } from "./LiveWatchtowerPanel";
 import { MintCYFPanel } from "./MintCYFPanel";
@@ -36,6 +37,7 @@ type RightDrawerTab = "MINT" | "WATCHTOWER";
 type MobileSectionTab = "EXPLORER" | "TRANSCRIPT" | "CONTROL";
 
 export function OwnerStudioView() {
+  const { m } = useI18n();
   const prefersReducedMotion = useReducedMotion();
   const reduceMotion = Boolean(prefersReducedMotion);
 
@@ -143,9 +145,9 @@ export function OwnerStudioView() {
         setSessionDetail(detail);
         setApprovedCapsule(detail.suggestedCapsule ?? "");
         const defaultPick = detail.messages
-          .filter((m) => m.role === "user" || m.role === "assistant")
+          .filter((msg) => msg.role === "user" || msg.role === "assistant")
           .slice(-2)
-          .map((m) => m.id);
+          .map((msg) => msg.id);
         setSelectedMessageIds(defaultPick);
       })
       .catch(() => {
@@ -259,8 +261,8 @@ export function OwnerStudioView() {
     if (!sessionDetail) return;
     setSelectedMessageIds(
       sessionDetail.messages
-        .filter((m) => m.role === "user" || m.role === "assistant")
-        .map((m) => m.id),
+        .filter((msg) => msg.role === "user" || msg.role === "assistant")
+        .map((msg) => msg.id),
     );
   };
 
@@ -285,7 +287,7 @@ export function OwnerStudioView() {
       const snap = await fetchWatchtowerSnapshot(created.share.shareId);
       setWatchtowerSnapshot(snap);
     } catch (err) {
-      setMintError(err instanceof Error ? err.message : "Failed to mint CYF share");
+      setMintError(err instanceof Error ? err.message : m.studio.mintFailedFallback);
     } finally {
       setMinting(false);
     }
@@ -344,9 +346,9 @@ export function OwnerStudioView() {
       <div className="flex border-b border-zinc-800/80 bg-zinc-900/70 p-1.5 lg:hidden">
         {(
           [
-            ["EXPLORER", "Sessions"],
-            ["TRANSCRIPT", "Transcript"],
-            ["CONTROL", rightTab === "WATCHTOWER" ? "Watchtower" : "Mint Share"],
+            ["EXPLORER", m.studio.mobileSessions],
+            ["TRANSCRIPT", m.studio.mobileTranscript],
+            ["CONTROL", rightTab === "WATCHTOWER" ? m.studio.mobileWatchtower : m.studio.mobileMint],
           ] as const
         ).map(([tabKey, label]) => (
           <button
@@ -409,14 +411,14 @@ export function OwnerStudioView() {
           </div>
 
           <aside
-            aria-label="Mint CYF Link and Live Watchtower"
+            aria-label={m.studio.drawerAria}
             className={`flex min-h-0 flex-col bg-zinc-900/45 ${
               mobileSection === "CONTROL" ? "h-[calc(100dvh-110px)]" : "hidden"
             } lg:flex lg:h-full`}
           >
             <div
               role="tablist"
-              aria-label="Share composer or live watchtower"
+              aria-label={m.studio.tablistAria}
               className="grid shrink-0 grid-cols-2 gap-1.5 border-b border-zinc-800/80 bg-zinc-950/75 p-2"
             >
               <button
@@ -431,7 +433,7 @@ export function OwnerStudioView() {
                 }`}
               >
                 <PlusCircle size={15} weight="bold" />
-                <span>Mint CYF Link</span>
+                <span>{m.studio.mintTab}</span>
               </button>
 
               <button
@@ -446,7 +448,7 @@ export function OwnerStudioView() {
                 }`}
               >
                 <Broadcast size={15} weight="bold" />
-                <span>Live Watchtower</span>
+                <span>{m.studio.watchtowerTab}</span>
                 {pendingApprovalCount > 0 ? (
                   <span className="rounded-full bg-amber-400 px-1.5 py-0.2 font-mono text-[10px] font-bold text-zinc-950">
                     {pendingApprovalCount}

@@ -8,11 +8,14 @@ import {
   Database,
   PlugsConnected,
   TerminalWindow,
+  Translate,
   Waveform,
 } from "@phosphor-icons/react";
 import { ENGINE_VISUAL_META } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 
 export function CyfBrandMark({ compact = false }: { compact?: boolean }) {
+  const { m } = useI18n();
   return (
     <div className="flex items-center gap-2.5 select-none whitespace-nowrap">
       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-emerald-500/40 bg-emerald-950/60 text-emerald-400 shadow-[inset_0_1px_0_rgba(16,185,129,0.2)]">
@@ -22,11 +25,33 @@ export function CyfBrandMark({ compact = false }: { compact?: boolean }) {
         <span className="text-sm font-semibold tracking-tight text-zinc-100">CYF</span>
         {!compact && (
           <span className="hidden font-mono text-[11px] font-medium text-zinc-400 xl:inline">
-            CHAT YOURSELF
+            {m.common.brandSubtitle}
           </span>
         )}
       </div>
     </div>
+  );
+}
+
+export function LanguageSwitchButton() {
+  const { locale, toggleLocale, m } = useI18n();
+  const isZh = locale === "zh-CN";
+
+  return (
+    <button
+      type="button"
+      onClick={toggleLocale}
+      aria-label={m.common.switchLanguageAria}
+      title={m.common.switchLanguageAria}
+      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-700/90 bg-zinc-900 px-2.5 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-600 hover:bg-zinc-800 whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
+    >
+      <Translate size={14} weight="duotone" className="text-emerald-400" />
+      <span className="inline-flex items-center gap-1 font-mono text-[11px]">
+        <span className={isZh ? "font-semibold text-emerald-300" : "text-zinc-400"}>中文</span>
+        <span className="text-zinc-600">/</span>
+        <span className={!isZh ? "font-semibold text-emerald-300" : "text-zinc-400"}>EN</span>
+      </span>
+    </button>
   );
 }
 
@@ -109,8 +134,8 @@ export function EngineHealthCapsule({
 
 export function CopyActionButton({
   value,
-  label = "Copy",
-  copiedLabel = "Copied",
+  label,
+  copiedLabel,
   variant = "subtle",
 }: {
   value: string;
@@ -118,7 +143,11 @@ export function CopyActionButton({
   copiedLabel?: string;
   variant?: "primary" | "subtle";
 }) {
+  const { m } = useI18n();
   const [copied, setCopied] = useState(false);
+
+  const resolvedLabel = label ?? m.common.copy;
+  const resolvedCopiedLabel = copiedLabel ?? m.common.copied;
 
   const handleCopy = async () => {
     try {
@@ -151,7 +180,7 @@ export function CopyActionButton({
       className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-all whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70 ${baseClass}`}
     >
       {copied ? <Check size={14} weight="bold" /> : <Copy size={14} />}
-      <span>{copied ? copiedLabel : label}</span>
+      <span>{copied ? resolvedCopiedLabel : resolvedLabel}</span>
     </button>
   );
 }

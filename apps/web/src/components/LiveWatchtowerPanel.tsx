@@ -37,6 +37,7 @@ import {
   formatShareStatusLabel,
   getOwnerShareSecret,
 } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 import { CopyActionButton, EngineBadge } from "./BrandAndBadges";
 
 export interface LiveWatchtowerPanelProps {
@@ -63,6 +64,7 @@ function AuditEventItem({
   event: AuditEvent;
   reduceMotion: boolean;
 }) {
+  const { m } = useI18n();
   const [expanded, setExpanded] = useState(false);
 
   const isThinking = event.eventType === "AGENT_THINKING";
@@ -96,17 +98,17 @@ function AuditEventItem({
           {isThinking ? (
             <span className="inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 whitespace-nowrap">
               <Eye size={11} />
-              <span>AGENT_THINKING · OWNER ONLY</span>
+              <span>{m.watchtower.thinkingOwnerOnly}</span>
             </span>
           ) : isIntercepted ? (
             <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/50 bg-rose-950/80 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-300 whitespace-nowrap">
               <WarningOctagon size={11} weight="fill" />
-              <span>TOOL_INTERCEPTED · BLOCKED</span>
+              <span>{m.watchtower.toolBlocked}</span>
             </span>
           ) : isWhisper ? (
             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-950/70 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 whitespace-nowrap">
               <Key size={11} />
-              <span>OWNER_WHISPER · PRIVATE</span>
+              <span>{m.watchtower.whisperPrivate}</span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 rounded-full border border-zinc-700/80 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] font-semibold text-zinc-200 whitespace-nowrap">
@@ -146,7 +148,7 @@ function AuditEventItem({
             className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-400 hover:text-zinc-200 whitespace-nowrap"
           >
             {expanded ? <CaretDown size={11} /> : <CaretRight size={11} />}
-            <span>{expanded ? "Hide ledger detail" : "Inspect ledger detail"}</span>
+            <span>{expanded ? m.watchtower.hideDetail : m.watchtower.inspectDetail}</span>
           </button>
           {expanded && (
             <pre className="mt-1.5 overflow-x-auto rounded-lg border border-zinc-800/90 bg-zinc-950 p-2 font-mono text-[10px] leading-relaxed text-zinc-300">
@@ -168,6 +170,7 @@ function PendingApprovalCard({
   busyId: string | null;
   onDecision: (requestId: string, decision: "ALLOW_ONCE" | "REJECT", note?: string) => Promise<void>;
 }) {
+  const { m } = useI18n();
   const [note, setNote] = useState("");
   const isBusy = busyId === approval.requestId;
 
@@ -176,18 +179,18 @@ function PendingApprovalCard({
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
           <ShieldWarning size={16} weight="fill" className="shrink-0 text-amber-400" />
-          <span>Grey-Zone Execution Intercepted · Live Approval Required</span>
+          <span>{m.watchtower.greyZoneIntercepted}</span>
         </div>
         <span className="rounded-full border border-amber-500/50 bg-amber-950/80 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300 whitespace-nowrap">
-          PENDING
+          {m.watchtower.pendingBadge}
         </span>
       </div>
 
       <div className="mt-2 space-y-1.5 text-xs text-amber-100/90">
         <div>
-          <span className="text-amber-300/80">Colleague:</span>{" "}
+          <span className="text-amber-300/80">{m.watchtower.colleagueLabel}</span>{" "}
           <span className="font-semibold">{approval.guestName}</span> ·{" "}
-          <span className="text-amber-300/80">Tool:</span>{" "}
+          <span className="text-amber-300/80">{m.watchtower.toolLabel}</span>{" "}
           <span className="font-mono font-semibold">{approval.toolName}</span>
         </div>
         <div className="rounded-lg border border-amber-500/35 bg-zinc-950/90 px-2.5 py-1.5 font-mono text-xs text-amber-200">
@@ -201,7 +204,7 @@ function PendingApprovalCard({
           htmlFor={`approval-note-${approval.requestId}`}
           className="text-[11px] font-medium text-amber-200"
         >
-          Optional audit note
+          {m.watchtower.auditNoteLabel}
         </label>
         <input
           id={`approval-note-${approval.requestId}`}
@@ -209,7 +212,7 @@ function PendingApprovalCard({
           maxLength={400}
           value={note}
           onChange={(e) => setNote(e.target.value)}
-          placeholder="Scoped note recorded in SHA-256 audit ledger"
+          placeholder={m.watchtower.auditNotePlaceholder}
           className="h-8 rounded-lg border border-amber-500/35 bg-zinc-950 px-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400 focus:outline-none"
         />
       </div>
@@ -222,7 +225,7 @@ function PendingApprovalCard({
           className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-300 disabled:opacity-50 whitespace-nowrap active:scale-[0.98]"
         >
           <CheckCircle size={14} weight="bold" />
-          <span>Allow Once</span>
+          <span>{m.watchtower.allowOnce}</span>
         </button>
         <button
           type="button"
@@ -231,7 +234,7 @@ function PendingApprovalCard({
           className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-500/50 bg-rose-950/70 px-3 py-1.5 text-xs font-semibold text-rose-200 transition-colors hover:bg-rose-900/80 disabled:opacity-50 whitespace-nowrap active:scale-[0.98]"
         >
           <XCircle size={14} weight="bold" />
-          <span>Reject</span>
+          <span>{m.watchtower.reject}</span>
         </button>
       </div>
     </div>
@@ -252,6 +255,7 @@ export function LiveWatchtowerPanel({
   onWhisper,
   onMerge,
 }: LiveWatchtowerPanelProps) {
+  const { locale, m } = useI18n();
   const prefersReducedMotion = useReducedMotion();
   const reduceMotion = Boolean(prefersReducedMotion);
 
@@ -273,11 +277,8 @@ export function LiveWatchtowerPanel({
     return (
       <div className="flex h-full flex-col items-center justify-center p-8 text-center">
         <div className="max-w-xs space-y-2">
-          <p className="text-sm font-semibold text-zinc-200">No active CYF channels yet</p>
-          <p className="text-xs leading-relaxed text-zinc-400">
-            Switch to the Mint CYF Link tab to open a zero-trust collaboration link, then monitor
-            every prompt, internal thought, and tool guard event here in real time.
-          </p>
+          <p className="text-sm font-semibold text-zinc-200">{m.watchtower.emptyTitle}</p>
+          <p className="text-xs leading-relaxed text-zinc-400">{m.watchtower.emptyDesc}</p>
         </div>
       </div>
     );
@@ -322,7 +323,7 @@ export function LiveWatchtowerPanel({
     try {
       await onRevoke();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to revoke share");
+      setActionError(err instanceof Error ? err.message : m.watchtower.errRevoke);
     } finally {
       setRevoking(false);
     }
@@ -338,7 +339,7 @@ export function LiveWatchtowerPanel({
     try {
       await onDecision(requestId, decision, note);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to submit approval decision");
+      setActionError(err instanceof Error ? err.message : m.watchtower.errApproval);
     } finally {
       setBusyApprovalId(null);
     }
@@ -354,7 +355,7 @@ export function LiveWatchtowerPanel({
       await onWhisper(clean);
       setWhisperInput("");
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to send owner whisper");
+      setActionError(err instanceof Error ? err.message : m.watchtower.errWhisper);
     } finally {
       setWhisperSending(false);
     }
@@ -366,14 +367,14 @@ export function LiveWatchtowerPanel({
     try {
       await onMerge(resolution);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to finalize handoff merge");
+      setActionError(err instanceof Error ? err.message : m.watchtower.errMerge);
     } finally {
       setMerging(null);
     }
   };
 
-  const statusBadge = share ? formatShareStatusLabel(share.status) : null;
-  const countdown = share ? formatCountdown(share.expiresAt, nowMs) : null;
+  const statusBadge = share ? formatShareStatusLabel(share.status, locale) : null;
+  const countdown = share ? formatCountdown(share.expiresAt, nowMs, locale) : null;
 
   return (
     <div className="flex h-full flex-col">
@@ -381,7 +382,7 @@ export function LiveWatchtowerPanel({
         {shares.length > 1 && (
           <div className="flex flex-col gap-1">
             <label htmlFor="watchtower-share-select" className="text-[11px] font-medium text-zinc-300">
-              Monitored CYF Channel
+              {m.watchtower.channelSelectLabel}
             </label>
             <select
               id="watchtower-share-select"
@@ -391,7 +392,7 @@ export function LiveWatchtowerPanel({
             >
               {shares.map((item) => (
                 <option key={item.shareId} value={item.shareId}>
-                  {item.shareId} · {item.topic} ({item.status})
+                  {item.shareId} · {item.topic} ({formatShareStatusLabel(item.status, locale).label})
                 </option>
               ))}
             </select>
@@ -403,10 +404,12 @@ export function LiveWatchtowerPanel({
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-200">
                 <LinkSimple size={14} className="text-emerald-400" />
-                <span>Ephemeral Colleague Link (#secret fragment)</span>
+                <span>{m.watchtower.secretLinkTitle}</span>
               </span>
               {!hasSecretFragment && (
-                <span className="font-mono text-[10px] text-amber-300">Secret cached at mint</span>
+                <span className="font-mono text-[10px] text-amber-300">
+                  {m.watchtower.secretCachedNote}
+                </span>
               )}
             </div>
             <div className="mt-1.5 truncate rounded-lg border border-zinc-800/90 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-emerald-300">
@@ -415,8 +418,8 @@ export function LiveWatchtowerPanel({
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
               <CopyActionButton
                 value={resolvedShareUrl}
-                label="Copy Secret Link"
-                copiedLabel="Link Copied"
+                label={m.watchtower.copySecretLink}
+                copiedLabel={m.watchtower.linkCopied}
                 variant="primary"
               />
               <a
@@ -426,7 +429,7 @@ export function LiveWatchtowerPanel({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:border-zinc-600 hover:bg-zinc-800 whitespace-nowrap"
               >
                 <ArrowSquareOut size={14} />
-                <span>Open as Colleague</span>
+                <span>{m.watchtower.openAsColleague}</span>
               </a>
               <button
                 type="button"
@@ -434,7 +437,9 @@ export function LiveWatchtowerPanel({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:border-zinc-600 hover:bg-zinc-800 whitespace-nowrap"
               >
                 <Columns size={14} />
-                <span>{splitPreviewOpen ? "Hide Split" : "Split Preview"}</span>
+                <span>
+                  {splitPreviewOpen ? m.watchtower.hideSplit : m.watchtower.splitPreview}
+                </span>
               </button>
             </div>
           </div>
@@ -452,7 +457,7 @@ export function LiveWatchtowerPanel({
               )}
               <EngineBadge engine={share.engine} />
               <span className="rounded-full border border-zinc-800 bg-zinc-950 px-2.5 py-0.5 font-mono text-[10px] text-zinc-300 whitespace-nowrap">
-                {share.usedTurns} / {share.maxTurns} turns
+                {m.watchtower.turnsUsed(share.usedTurns, share.maxTurns)}
               </span>
               {countdown && !isClosed && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-zinc-300 whitespace-nowrap">
@@ -477,8 +482,8 @@ export function LiveWatchtowerPanel({
                 )}
                 <span>
                   {snapshot?.auditChainValid !== false
-                    ? "SHA-256 CHAIN VERIFIED"
-                    : "CHAIN INTEGRITY ALERT"}
+                    ? m.watchtower.chainVerified
+                    : m.watchtower.chainAlert}
                 </span>
               </span>
 
@@ -490,7 +495,7 @@ export function LiveWatchtowerPanel({
                   className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-rose-500 disabled:opacity-50 whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
                 >
                   <Prohibit size={14} weight="bold" />
-                  <span>{revoking ? "Closing..." : "Kill Switch · Close Share"}</span>
+                  <span>{revoking ? m.watchtower.closingBtn : m.watchtower.killSwitchBtn}</span>
                 </button>
               )}
             </div>
@@ -528,19 +533,19 @@ export function LiveWatchtowerPanel({
 
         {snapshot?.handoff && (
           <section
-            aria-label="Merge-Back Review Card"
+            aria-label={m.watchtower.mergeCardAria}
             className="space-y-3 rounded-xl border border-emerald-500/50 bg-zinc-900/90 p-4 shadow-[inset_0_1px_0_rgba(16,185,129,0.16)]"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <GitMerge size={16} weight="duotone" className="text-emerald-400" />
                 <h3 className="text-xs font-semibold text-zinc-100">
-                  Merge-Back Review & Host Handoff Bundle
+                  {m.watchtower.mergeCardTitle}
                 </h3>
               </div>
               {share?.mergeResolution && (
                 <span className="rounded-full border border-emerald-500/45 bg-emerald-950/70 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 whitespace-nowrap">
-                  RESOLVED: {share.mergeResolution}
+                  {m.watchtower.resolvedPrefix} {share.mergeResolution}
                 </span>
               )}
             </div>
@@ -548,7 +553,7 @@ export function LiveWatchtowerPanel({
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div className="rounded-lg border border-zinc-800 bg-zinc-950/80 p-3">
                 <div className="font-mono text-[10px] font-semibold text-emerald-400">
-                  AGREED DECISIONS ({snapshot.handoff.agreedPoints.length})
+                  {m.watchtower.agreedDecisions(snapshot.handoff.agreedPoints.length)}
                 </div>
                 <ul className="mt-1.5 space-y-1.5 text-xs text-zinc-200">
                   {snapshot.handoff.agreedPoints.map((pt, i) => (
@@ -561,7 +566,7 @@ export function LiveWatchtowerPanel({
 
               <div className="rounded-lg border border-zinc-800 bg-zinc-950/80 p-3">
                 <div className="font-mono text-[10px] font-semibold text-amber-300">
-                  OPEN QUESTIONS ({snapshot.handoff.openQuestions.length})
+                  {m.watchtower.openQuestions(snapshot.handoff.openQuestions.length)}
                 </div>
                 <ul className="mt-1.5 space-y-1.5 text-xs text-zinc-200">
                   {snapshot.handoff.openQuestions.map((q, i) => (
@@ -577,7 +582,7 @@ export function LiveWatchtowerPanel({
               <div className="space-y-1">
                 <div className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-zinc-400">
                   <GitDiff size={12} className="text-emerald-400" />
-                  <span>SANDBOX DRAFT DIFF PREVIEW</span>
+                  <span>{m.watchtower.draftDiffHeader}</span>
                 </div>
                 <pre className="max-h-36 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[11px] leading-relaxed text-zinc-300">
                   {snapshot.handoff.draftDiffPreview}
@@ -588,12 +593,12 @@ export function LiveWatchtowerPanel({
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-[10px] font-semibold text-zinc-300">
-                  HOST SESSION XML PAYLOAD (&lt;cyf-handoff&gt;)
+                  {m.watchtower.xmlPayloadHeader}
                 </span>
                 <CopyActionButton
                   value={snapshot.handoff.injectionXmlPayload}
-                  label="Copy Handoff XML"
-                  copiedLabel="XML Copied"
+                  label={m.watchtower.copyXml}
+                  copiedLabel={m.watchtower.xmlCopied}
                 />
               </div>
               <pre className="max-h-40 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[11px] leading-relaxed text-emerald-300">
@@ -609,7 +614,7 @@ export function LiveWatchtowerPanel({
                 className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50 whitespace-nowrap active:scale-[0.98]"
               >
                 <CheckCircle size={14} weight="bold" />
-                <span>Inject Summary</span>
+                <span>{m.watchtower.injectSummary}</span>
               </button>
               <button
                 type="button"
@@ -618,7 +623,7 @@ export function LiveWatchtowerPanel({
                 className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-950/60 px-3 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-900/70 disabled:opacity-50 whitespace-nowrap active:scale-[0.98]"
               >
                 <GitMerge size={14} weight="bold" />
-                <span>Apply Patch & Summary</span>
+                <span>{m.watchtower.applyPatchAndSummary}</span>
               </button>
               <button
                 type="button"
@@ -627,7 +632,7 @@ export function LiveWatchtowerPanel({
                 className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap active:scale-[0.98]"
               >
                 <Archive size={14} />
-                <span>Archive Only</span>
+                <span>{m.watchtower.archiveOnly}</span>
               </button>
             </div>
           </section>
@@ -636,15 +641,15 @@ export function LiveWatchtowerPanel({
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-zinc-200">
-              Dual-View Tamper-Evident Audit Stream
+              {m.watchtower.auditStreamTitle}
             </span>
             <div className="flex flex-wrap gap-1">
               {(
                 [
-                  ["ALL", "All"],
-                  ["CONVERSATION", "Turns"],
-                  ["THINKING", "Thinking"],
-                  ["SECURITY", "Guard"],
+                  ["ALL", m.watchtower.filterAll],
+                  ["CONVERSATION", m.watchtower.filterTurns],
+                  ["THINKING", m.watchtower.filterThinking],
+                  ["SECURITY", m.watchtower.filterSecurity],
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -670,8 +675,7 @@ export function LiveWatchtowerPanel({
             </div>
           ) : filteredEvents.length === 0 ? (
             <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-4 text-center text-xs text-zinc-400">
-              No audit events in this filter yet. Events stream live via SSE as your colleague
-              interacts.
+              {m.watchtower.emptyAuditEvents}
             </div>
           ) : (
             <div className="space-y-2">
@@ -690,7 +694,7 @@ export function LiveWatchtowerPanel({
         >
           <div className="flex flex-col gap-1.5">
             <label htmlFor="owner-whisper-input" className="text-[11px] font-medium text-zinc-300">
-              Owner Whisper · Private Agent Guidance (invisible to colleague)
+              {m.watchtower.whisperLabel}
             </label>
             <div className="flex items-center gap-2">
               <input
@@ -699,7 +703,7 @@ export function LiveWatchtowerPanel({
                 maxLength={2000}
                 value={whisperInput}
                 onChange={(e) => setWhisperInput(e.target.value)}
-                placeholder="e.g. Do not concede enterprise SLA discount below 250 seats..."
+                placeholder={m.watchtower.whisperPlaceholder}
                 className="h-9 flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
               />
               <button
@@ -708,7 +712,7 @@ export function LiveWatchtowerPanel({
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:opacity-50 whitespace-nowrap active:scale-[0.98]"
               >
                 <PaperPlaneRight size={14} weight="bold" />
-                <span>Send Whisper</span>
+                <span>{m.watchtower.sendWhisper}</span>
               </button>
             </div>
           </div>

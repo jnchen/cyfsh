@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { GuestEphemeralPortal } from "./components/GuestEphemeralPortal";
 import { OwnerStudioView } from "./components/OwnerStudioView";
 import { parseAppRoute, type ParsedAppRoute } from "./lib/format";
+import { I18nProvider } from "./lib/i18n";
 
 export function App() {
   const [route, setRoute] = useState<ParsedAppRoute>(() => parseAppRoute(window.location));
@@ -16,14 +17,16 @@ export function App() {
     };
   }, []);
 
-  if (route.view === "guest") {
-    return (
-      <GuestEphemeralPortal
-        shareId={route.shareId}
-        initialSecret={route.hashSecret}
-      />
-    );
-  }
-
-  return <OwnerStudioView />;
+  return (
+    <I18nProvider>
+      {route.view === "guest" ? (
+        <GuestEphemeralPortal
+          shareId={route.shareId}
+          initialSecret={route.hashSecret}
+        />
+      ) : (
+        <OwnerStudioView />
+      )}
+    </I18nProvider>
+  );
 }

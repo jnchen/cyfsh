@@ -23,15 +23,16 @@ import {
 } from "../lib/api";
 import {
   clearGuestSessionAuth,
-  CONTEXT_MODE_META,
   formatClockTime,
   formatCountdown,
+  getContextModeMeta,
+  getPermissionTierMeta,
   loadGuestSessionAuth,
-  PERMISSION_TIER_META,
   resolveAndCacheGuestSecret,
   saveGuestSessionAuth,
 } from "../lib/format";
-import { EngineBadge, CyfBrandMark } from "./BrandAndBadges";
+import { useI18n } from "../lib/i18n";
+import { CyfBrandMark, EngineBadge, LanguageSwitchButton } from "./BrandAndBadges";
 
 export interface GuestEphemeralPortalProps {
   shareId: string;
@@ -46,6 +47,7 @@ export function GuestEphemeralPortal({
   embedded = false,
   onCloseEmbedded,
 }: GuestEphemeralPortalProps) {
+  const { locale, m } = useI18n();
   const prefersReducedMotion = useReducedMotion();
   const reduceMotion = Boolean(prefersReducedMotion);
 
@@ -147,13 +149,11 @@ export function GuestEphemeralPortal({
     const cleanSecret = secret.trim();
 
     if (!cleanName) {
-      setAuthError("Enter your name or handle so the host can attribute your alignment notes.");
+      setAuthError(m.guest.errEnterName);
       return;
     }
     if (cleanSecret.length < 8) {
-      setAuthError(
-        "Missing ephemeral secret (#secret). Open the complete link shared by the session host.",
-      );
+      setAuthError(m.guest.errMissingSecret);
       return;
     }
 
@@ -178,7 +178,7 @@ export function GuestEphemeralPortal({
       if (err instanceof ApiHttpError && err.status === 403) {
         setSessionRevoked(true);
       } else {
-        setAuthError(err instanceof Error ? err.message : "Unable to join CYF session.");
+        setAuthError(err instanceof Error ? err.message : m.guest.errJoinFallback);
       }
     } finally {
       setJoining(false);
@@ -224,7 +224,7 @@ export function GuestEphemeralPortal({
     const optimisticUser: GuestTurnMessage = {
       id: `opt_${Date.now()}`,
       role: "guest",
-      guestName: guestName || "Colleague",
+      guestName: guestName || m.guest.colleagueFallback,
       content: clean,
       createdAt: new Date().toISOString(),
     };
@@ -242,7 +242,7 @@ export function GuestEphemeralPortal({
       const res = await sendGuestTurnMessage(shareId, guestToken, { content: clean });
       setBootstrap((prev) => {
         if (!prev) return prev;
-        const withoutOptimistic = prev.guestMessages.filter((m) => m.id !== optimisticUser.id);
+        const withoutOptimistic = prev.guestMessages.filter((msg) => msg.id !== optimisticUser.id);
         return {
           ...prev,
           status: res.shareStatus,
@@ -262,7 +262,7 @@ export function GuestEphemeralPortal({
         prev
           ? {
               ...prev,
-              guestMessages: prev.guestMessages.filter((m) => m.id !== optimisticUser.id),
+              guestMessages: prev.guestMessages.filter((msg) => msg.id !== optimisticUser.id),
             }
           : prev,
       );
@@ -270,7 +270,7 @@ export function GuestEphemeralPortal({
         setSessionRevoked(true);
       } else {
         setDraftPrompt(clean);
-        setSendError(err instanceof Error ? err.message : "Failed to send message");
+        setSendError(err instanceof Error ? err.message : m.guest.errSendFallback);
       }
     } finally {
       setSending(false);
@@ -286,25 +286,46 @@ export function GuestEphemeralPortal({
   if (!bootstrap && isClosed) {
     return (
       <div
-        className={`flex flex-col items-center justify-center bg-zinc-950 px-4 py-10 ${
+        className={`flex flex-col bg-zinc-950 ${
           embedded ? "h-full" : "min-h-[100dvh]"
         }`}
       >
-        <div className="w-full max-w-md rounded-xl border border-zinc-800/90 bg-zinc-900/90 p-6 text-center">
-          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full border border-emerald-500/40 bg-emerald-950/60 text-emerald-400">
-            <CheckCircle size={22} weight="duotone" />
+        <header className="flex h-[60px] shrink-0 items-center justify-between border-b border-zinc-800/80 px-4 sm:px-6">
+          <CyfBrandMark compact />
+          <div className="flex items-center gap-2">
+            <LanguageSwitchButton />
+            {embedded && onCloseEmbedded && (
+              <button
+                type="button"
+                onClick={onCloseEmbedded}
+                aria-label={m.common.closeSplitPreviewAria}
+                className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800"
+              >
+                <X size={14} />
+              </button>
+            )}
           </div>
-          <h1 className="mt-4 text-base font-semibold text-zinc-100">
-            Collaboration Session Concluded
-          </h1>
-          <p className="mt-2 text-xs leading-relaxed text-zinc-300">
-            {publicMeta?.hostDisplayName
-              ? `${publicMeta.hostDisplayName} has closed this ephemeral CYF for "${publicMeta.topic ?? shareId}".`
-              : "The session host has closed this ephemeral CYF and archived the alignment summary."}
-          </p>
-          <p className="mt-3 font-mono text-[11px] text-zinc-400">
-            Thank you for collaborating · Zero local install required
-          </p>
+        </header>
+        <div className="flex flex-1 items-center justify-center px-4 py-10">
+          <div className="w-full max-w-md rounded-xl border border-zinc-800/90 bg-zinc-900/90 p-6 text-center">
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full border border-emerald-500/40 bg-emerald-950/60 text-emerald-400">
+              <CheckCircle size={22} weight="duotone" />
+            </div>
+            <h1 className="mt-4 text-base font-semibold text-zinc-100">
+              {m.guest.concludedTitle}
+            </h1>
+            <p className="mt-2 text-xs leading-relaxed text-zinc-300">
+              {publicMeta?.hostDisplayName
+                ? m.guest.concludedByHost(
+                    publicMeta.hostDisplayName,
+                    publicMeta.topic ?? shareId,
+                  )
+                : m.guest.concludedGeneric}
+            </p>
+            <p className="mt-3 font-mono text-[11px] text-zinc-400">
+              {m.guest.concludedFooter}
+            </p>
+          </div>
         </div>
       </div>
     );
@@ -323,14 +344,15 @@ export function GuestEphemeralPortal({
         <header className="flex h-[60px] shrink-0 items-center justify-between border-b border-zinc-800/80 px-4 sm:px-6">
           <CyfBrandMark compact />
           <div className="flex items-center gap-2">
-            <span className="rounded-full border border-emerald-500/35 bg-emerald-950/60 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 whitespace-nowrap">
-              ZERO-INSTALL EPHEMERAL PORTAL
+            <span className="hidden rounded-full border border-emerald-500/35 bg-emerald-950/60 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 whitespace-nowrap sm:inline-block">
+              {m.guest.portalBadge}
             </span>
+            <LanguageSwitchButton />
             {embedded && onCloseEmbedded && (
               <button
                 type="button"
                 onClick={onCloseEmbedded}
-                aria-label="Close split guest preview"
+                aria-label={m.common.closeSplitPreviewAria}
                 className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800"
               >
                 <X size={14} />
@@ -349,29 +371,30 @@ export function GuestEphemeralPortal({
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-950/60 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 whitespace-nowrap">
                 <ShieldCheck size={12} weight="fill" />
-                <span>ISOLATED SHADOW SESSION</span>
+                <span>{m.guest.isolatedShadowBadge}</span>
               </span>
               {publicMeta?.engine && <EngineBadge engine={publicMeta.engine} />}
             </div>
 
             <h1 className="mt-4 text-lg font-semibold tracking-tight text-zinc-100">
-              {publicMeta?.topic ?? "Join Scoped Agent Alignment"}
+              {publicMeta?.topic ?? m.guest.defaultTopic}
             </h1>
             <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
               {publicMeta?.hostDisplayName ? (
                 <>
-                  Invited by <span className="font-semibold text-zinc-100">{publicMeta.hostDisplayName}</span>{" "}
-                  to align directly with their Coding Agent inside a permission-guarded sandbox.
+                  {m.guest.invitedByPrefix}{" "}
+                  <span className="font-semibold text-zinc-100">{publicMeta.hostDisplayName}</span>{" "}
+                  {m.guest.invitedBySuffix}
                 </>
               ) : (
-                "Verify your ephemeral invite ticket to collaborate with the host's Coding Agent."
+                m.guest.verifyInviteDesc
               )}
             </p>
 
             <form onSubmit={(e) => void handleJoin(e)} className="mt-5 space-y-3.5">
               <div className="flex flex-col gap-1.5">
                 <label htmlFor="guest-name-input" className="text-xs font-medium text-zinc-200">
-                  Your Name or Role
+                  {m.guest.yourNameLabel}
                 </label>
                 <input
                   id="guest-name-input"
@@ -380,7 +403,7 @@ export function GuestEphemeralPortal({
                   maxLength={48}
                   value={guestName}
                   onChange={(e) => setGuestName(e.target.value)}
-                  placeholder="e.g. Maya Lin (Product)"
+                  placeholder={m.guest.yourNamePlaceholder}
                   className="h-9 rounded-lg border border-zinc-700/90 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
                 />
               </div>
@@ -392,7 +415,9 @@ export function GuestEphemeralPortal({
                     className="inline-flex items-center gap-1 text-xs font-medium text-zinc-200"
                   >
                     <LockKey size={13} className="text-emerald-400" />
-                    <span>{requirePasscode ? "Session Passcode" : "Passcode (if set by host)"}</span>
+                    <span>
+                      {requirePasscode ? m.guest.sessionPasscode : m.guest.optionalPasscode}
+                    </span>
                   </label>
                   <input
                     id="guest-passcode-input"
@@ -400,7 +425,11 @@ export function GuestEphemeralPortal({
                     required={requirePasscode}
                     value={passcode}
                     onChange={(e) => setPasscode(e.target.value)}
-                    placeholder={requirePasscode ? "Enter passcode from host" : "Leave blank if none"}
+                    placeholder={
+                      requirePasscode
+                        ? m.guest.enterPasscodePlaceholder
+                        : m.guest.optionalPasscodePlaceholder
+                    }
                     className="h-9 rounded-lg border border-zinc-700/90 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
                   />
                 </div>
@@ -409,7 +438,7 @@ export function GuestEphemeralPortal({
               {showSecretInput && (
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="guest-secret-input" className="text-xs font-medium text-zinc-200">
-                    Ephemeral Secret Fragment (#secret)
+                    {m.guest.secretFragmentLabel}
                   </label>
                   <input
                     id="guest-secret-input"
@@ -417,7 +446,7 @@ export function GuestEphemeralPortal({
                     required
                     value={secret}
                     onChange={(e) => setSecret(e.target.value)}
-                    placeholder="Paste secret after # from invite URL"
+                    placeholder={m.guest.secretFragmentPlaceholder}
                     className="h-9 rounded-lg border border-zinc-700/90 bg-zinc-950 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none"
                   />
                 </div>
@@ -437,7 +466,7 @@ export function GuestEphemeralPortal({
                 disabled={joining}
                 className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 text-sm font-semibold text-zinc-950 transition-all hover:bg-emerald-400 disabled:opacity-50 whitespace-nowrap active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
               >
-                <span>{joining ? "Verifying Ticket..." : "Join Session"}</span>
+                <span>{joining ? m.guest.verifyingBtn : m.guest.joinBtn}</span>
               </button>
             </form>
           </motion.div>
@@ -446,9 +475,9 @@ export function GuestEphemeralPortal({
     );
   }
 
-  const tierMeta = PERMISSION_TIER_META[bootstrap.permissionTier];
-  const modeMeta = CONTEXT_MODE_META[bootstrap.contextMode];
-  const countdown = formatCountdown(bootstrap.expiresAt, nowMs);
+  const tierMeta = getPermissionTierMeta(bootstrap.permissionTier, locale);
+  const modeMeta = getContextModeMeta(bootstrap.contextMode, locale);
+  const countdown = formatCountdown(bootstrap.expiresAt, nowMs, locale);
   const isBlindOrClean =
     bootstrap.contextMode === "MODE_A_BLIND_CAPSULE" ||
     bootstrap.contextMode === "MODE_D_CLEAN_INTERVIEW";
@@ -469,7 +498,9 @@ export function GuestEphemeralPortal({
               {bootstrap.topic}
             </h1>
             <div className="flex items-center gap-2 text-[11px] text-zinc-400">
-              <span>Host: {bootstrap.hostDisplayName}</span>
+              <span>
+                {m.guest.hostPrefix} {bootstrap.hostDisplayName}
+              </span>
               <span>·</span>
               <span className="font-mono">{tierMeta.guardTag}</span>
             </div>
@@ -479,7 +510,7 @@ export function GuestEphemeralPortal({
         <div className="flex items-center gap-2 whitespace-nowrap">
           <EngineBadge engine={bootstrap.engine} />
           <span className="rounded-full border border-zinc-800 bg-zinc-900 px-2.5 py-1 font-mono text-[11px] font-medium text-zinc-200">
-            {bootstrap.usedTurns} / {bootstrap.maxTurns} turns
+            {m.guest.turnsCount(bootstrap.usedTurns, bootstrap.maxTurns)}
           </span>
           <span
             className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium ${
@@ -491,11 +522,12 @@ export function GuestEphemeralPortal({
             <ClockCountdown size={13} className="text-emerald-400" />
             <span>{countdown.label}</span>
           </span>
+          <LanguageSwitchButton />
           {embedded && onCloseEmbedded && (
             <button
               type="button"
               onClick={onCloseEmbedded}
-              aria-label="Close split guest preview"
+              aria-label={m.common.closeSplitPreviewAria}
               className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800"
             >
               <X size={14} />
@@ -511,7 +543,9 @@ export function GuestEphemeralPortal({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
                   <ShieldCheck size={15} weight="duotone" />
-                  <span>{modeMeta.title} · Scoped Alignment Brief</span>
+                  <span>
+                    {modeMeta.title} · {m.guest.scopedBriefSuffix}
+                  </span>
                 </span>
                 <span className="rounded-full border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-zinc-400">
                   {bootstrap.workspaceName}
@@ -521,14 +555,14 @@ export function GuestEphemeralPortal({
               <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-zinc-200">
                 {bootstrap.publicBriefSummary
                   ? bootstrap.publicBriefSummary
-                  : `You are collaborating on "${bootstrap.topic}" inside an isolated shadow session. Ask questions, validate edge cases, or draft specifications below.`}
+                  : m.guest.defaultBrief(bootstrap.topic)}
               </p>
 
               {bootstrap.suggestedPrompts.length > 0 && bootstrap.guestMessages.length === 0 && !isClosed && (
                 <div className="mt-3.5 space-y-1.5">
                   <div className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-400">
                     <Sparkle size={12} className="text-emerald-400" />
-                    <span>Suggested starter prompts</span>
+                    <span>{m.guest.starterPromptsLabel}</span>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {bootstrap.suggestedPrompts.map((promptText, i) => (
@@ -549,15 +583,15 @@ export function GuestEphemeralPortal({
           ) : (
             bootstrap.seedMessages.length > 0 && (
               <section
-                aria-label="Shared Context Excerpts"
+                aria-label={m.guest.sharedExcerptsHeader(bootstrap.seedMessages.length)}
                 className="space-y-2.5 rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-4"
               >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-zinc-200">
-                    Host Selected Context Excerpts ({bootstrap.seedMessages.length})
+                    {m.guest.sharedExcerptsHeader(bootstrap.seedMessages.length)}
                   </span>
                   <span className="rounded-full border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-zinc-400">
-                    READ-ONLY SEED
+                    {m.guest.readOnlySeed}
                   </span>
                 </div>
                 <div className="space-y-2">
@@ -567,7 +601,9 @@ export function GuestEphemeralPortal({
                       className="rounded-lg border border-zinc-800/80 bg-zinc-950/85 p-3 text-xs"
                     >
                       <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
-                        <span>{seed.role === "user" ? "HOST CONTEXT" : "AGENT CONTEXT"}</span>
+                        <span>
+                          {seed.role === "user" ? m.guest.hostContext : m.guest.agentContext}
+                        </span>
                         <time>{formatClockTime(seed.timestamp)}</time>
                       </div>
                       <p className="mt-1.5 whitespace-pre-wrap leading-relaxed text-zinc-300">
@@ -603,17 +639,17 @@ export function GuestEphemeralPortal({
                     {isGuardBlocked ? (
                       <>
                         <ShieldWarning size={14} weight="fill" className="text-amber-400" />
-                        <span className="text-amber-200">Sandbox Scope Notice</span>
+                        <span className="text-amber-200">{m.guest.sandboxNotice}</span>
                       </>
                     ) : isGuest ? (
                       <>
                         <UserCircle size={14} className="text-emerald-400" />
-                        <span>{turn.guestName ?? (guestName || "You")}</span>
+                        <span>{turn.guestName ?? (guestName || m.guest.youFallback)}</span>
                       </>
                     ) : (
                       <>
                         <Cpu size={14} className="text-emerald-400" />
-                        <span>Agent</span>
+                        <span>{m.guest.agentLabel}</span>
                       </>
                     )}
                   </span>
@@ -631,7 +667,7 @@ export function GuestEphemeralPortal({
 
           {sending && (
             <div
-              aria-label="Agent generating response"
+              aria-label={m.guest.generatingAria}
               className="mr-4 space-y-2 rounded-xl border border-zinc-800/80 bg-zinc-900/70 p-4"
             >
               <div className="h-3 w-28 animate-pulse rounded bg-zinc-800" />
@@ -643,10 +679,7 @@ export function GuestEphemeralPortal({
           {bootstrap.status === "AWAITING_APPROVAL" && !isClosed && (
             <div className="flex items-center gap-2.5 rounded-xl border border-amber-500/45 bg-amber-950/30 p-3.5 text-xs text-amber-200">
               <ShieldWarning size={16} weight="duotone" className="shrink-0 text-amber-400" />
-              <span>
-                Waiting for {bootstrap.hostDisplayName} to review and approve the requested sandbox
-                command in Live Watchtower...
-              </span>
+              <span>{m.guest.awaitingApprovalNotice(bootstrap.hostDisplayName)}</span>
             </div>
           )}
 
@@ -660,11 +693,10 @@ export function GuestEphemeralPortal({
                 <CheckCircle size={20} weight="duotone" />
               </div>
               <h2 className="mt-3 text-sm font-semibold text-zinc-100">
-                Session Closed by {bootstrap.hostDisplayName} · Thank You
+                {m.guest.closedByHostTitle(bootstrap.hostDisplayName)}
               </h2>
               <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
-                Your {bootstrap.usedTurns} collaboration turn(s) have been packaged into a
-                tamper-evident handoff summary for the host session. You may safely close this tab.
+                {m.guest.closedByHostDesc(bootstrap.usedTurns)}
               </p>
             </motion.section>
           )}
@@ -693,7 +725,7 @@ export function GuestEphemeralPortal({
               className="space-y-1.5"
             >
               <label htmlFor="guest-message-box" className="block text-[11px] font-medium text-zinc-300">
-                Ask the Agent or propose specification refinements (Enter to send, Shift+Enter for new line)
+                {m.guest.composerLabel}
               </label>
               <div className="flex items-end gap-2">
                 <textarea
@@ -710,8 +742,8 @@ export function GuestEphemeralPortal({
                   }}
                   placeholder={
                     quotaExhausted
-                      ? "Session turn quota or time window has ended."
-                      : "Type your question or alignment feedback..."
+                      ? m.guest.quotaEndedPlaceholder
+                      : m.guest.composerPlaceholder
                   }
                   className="flex-1 resize-none rounded-lg border border-zinc-700/90 bg-zinc-950 px-3 py-2 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none focus:ring-1 focus:ring-emerald-500/50 disabled:opacity-50"
                 />
@@ -721,7 +753,7 @@ export function GuestEphemeralPortal({
                   className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:opacity-50 whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                 >
                   <PaperPlaneRight size={15} weight="bold" />
-                  <span>Send</span>
+                  <span>{m.guest.sendBtn}</span>
                 </button>
               </div>
             </form>

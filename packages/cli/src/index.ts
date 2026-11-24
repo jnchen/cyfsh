@@ -137,16 +137,19 @@ export async function runCli(
   customDiscovery?: SessionDiscoveryPort,
   io: CliIoStreams = defaultIo,
 ): Promise<number> {
-  const command = argv[0] ?? "start";
+  const firstArg = argv[0];
 
-  if (command === "--help" || command === "-h" || command === "help") {
+  if (firstArg === "--help" || firstArg === "-h" || firstArg === "help") {
     printHelp(io);
     return 0;
   }
-  if (command === "--version" || command === "-v" || command === "version") {
+  if (firstArg === "--version" || firstArg === "-v" || firstArg === "version") {
     io.stdout(CLI_VERSION);
     return 0;
   }
+
+  const implicitStart = firstArg === undefined || firstArg.startsWith("--");
+  const command = implicitStart ? "start" : firstArg;
 
   const discovery = customDiscovery ?? (await resolveDiscoveryService());
 
@@ -159,7 +162,7 @@ export async function runCli(
   }
 
   if (command === "start") {
-    const rest = argv.slice(1);
+    const rest = implicitStart ? argv : argv.slice(1);
     const rawPort = readFlagValue(rest, "--port") ?? process.env["CYF_PORT"] ?? "4780";
     const port = Number.parseInt(rawPort, 10);
     if (Number.isNaN(port) || port < 0 || port > 65535) {

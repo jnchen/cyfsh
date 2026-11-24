@@ -8,6 +8,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { ALL_ENGINE_IDS, ENGINE_VISUAL_META, formatRelativeTime } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 import { EngineBadge } from "./BrandAndBadges";
 
 export interface SessionExplorerPaneProps {
@@ -31,6 +32,8 @@ export function SessionExplorerPane({
   onSearchChange,
   onSelectSession,
 }: SessionExplorerPaneProps) {
+  const { locale, m } = useI18n();
+
   const filteredSessions = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
     return sessions.filter((session) => {
@@ -63,13 +66,13 @@ export function SessionExplorerPane({
 
   return (
     <aside
-      aria-label="Local Native Session Explorer"
+      aria-label={m.explorer.ariaLabel}
       className="flex h-full flex-col border-b border-zinc-800/80 bg-zinc-900/45 lg:border-r lg:border-b-0"
     >
       <div className="space-y-3 border-b border-zinc-800/80 p-3.5">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-xs font-semibold tracking-tight text-zinc-100">
-            Local Native Sessions
+            {m.explorer.heading}
           </h2>
           <span className="rounded-full border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
             {filteredSessions.length} / {sessions.length}
@@ -78,7 +81,7 @@ export function SessionExplorerPane({
 
         <div className="flex flex-col gap-1.5">
           <label htmlFor="cyf-session-search" className="text-[11px] font-medium text-zinc-300">
-            Filter by title, workspace, or branch
+            {m.explorer.filterLabel}
           </label>
           <div className="relative">
             <MagnifyingGlass
@@ -90,14 +93,14 @@ export function SessionExplorerPane({
               type="text"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="e.g. billing-core, webhook, feat/..."
+              placeholder={m.explorer.filterPlaceholder}
               className="h-8 w-full rounded-lg border border-zinc-800 bg-zinc-950 pr-7 pl-8 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
             />
             {searchQuery.length > 0 && (
               <button
                 type="button"
                 onClick={() => onSearchChange("")}
-                aria-label="Clear search query"
+                aria-label={m.explorer.clearSearchAria}
                 className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-zinc-400 hover:text-zinc-200"
               >
                 <X size={12} />
@@ -108,7 +111,7 @@ export function SessionExplorerPane({
 
         <div
           role="tablist"
-          aria-label="Filter by agent engine"
+          aria-label={m.explorer.engineTablistAria}
           className="flex flex-wrap gap-1"
         >
           <button
@@ -122,7 +125,7 @@ export function SessionExplorerPane({
                 : "border-zinc-800 bg-zinc-950/80 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
             }`}
           >
-            All
+            {m.common.all}
           </button>
           {ALL_ENGINE_IDS.map((engineId) => {
             const active = selectedEngine === engineId;
@@ -148,7 +151,7 @@ export function SessionExplorerPane({
 
       <div className="flex-1 space-y-4 overflow-y-auto p-3">
         {loading ? (
-          <div className="space-y-2.5" aria-label="Loading sessions">
+          <div className="space-y-2.5" aria-label={m.explorer.loadingAria}>
             {[0, 1, 2, 3].map((idx) => (
               <div
                 key={idx}
@@ -165,10 +168,8 @@ export function SessionExplorerPane({
           </div>
         ) : groupedByWorkspace.length === 0 ? (
           <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-5 text-center">
-            <p className="text-xs font-medium text-zinc-200">No matching sessions discovered</p>
-            <p className="mt-1 text-xs text-zinc-400">
-              Clear the active filter or click Rescan to index local agent storage roots.
-            </p>
+            <p className="text-xs font-medium text-zinc-200">{m.explorer.emptyTitle}</p>
+            <p className="mt-1 text-xs text-zinc-400">{m.explorer.emptyDesc}</p>
             {(selectedEngine !== "ALL" || searchQuery.length > 0) && (
               <button
                 type="button"
@@ -178,7 +179,7 @@ export function SessionExplorerPane({
                 }}
                 className="mt-3 inline-flex items-center rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap"
               >
-                Reset Filters
+                {m.explorer.resetFilters}
               </button>
             )}
           </div>
@@ -220,7 +221,7 @@ export function SessionExplorerPane({
                               : "border-emerald-500/35 bg-emerald-950/50 text-emerald-300"
                           }`}
                         >
-                          {session.isSample ? "SAMPLE" : "LOCAL DISK"}
+                          {session.isSample ? m.explorer.sampleBadge : m.explorer.localDiskBadge}
                         </span>
                       </div>
 
@@ -237,9 +238,9 @@ export function SessionExplorerPane({
                       <div className="mt-2.5 flex items-center justify-between text-[11px] text-zinc-400">
                         <span className="inline-flex items-center gap-1 font-mono">
                           <ChatCenteredText size={12} />
-                          <span>{session.messageCount} msgs</span>
+                          <span>{m.explorer.msgsCount(session.messageCount)}</span>
                         </span>
-                        <span>{formatRelativeTime(session.updatedAt)}</span>
+                        <span>{formatRelativeTime(session.updatedAt, locale)}</span>
                       </div>
                     </button>
                   );
