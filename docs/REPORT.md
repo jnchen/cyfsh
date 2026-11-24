@@ -165,11 +165,30 @@ sequenceDiagram
 
 ---
 
-## 六、 仓库深度专题文档索引
+## 六、 开源旗舰落地架构升级：Sideport（五引擎本地原生发现 + 高标准全栈实现）
 
-本仓库已按模块沉淀完整的工程分析与设计规范，供架构评审与研发实施直接引用：
+基于最新架构决策，项目正式定名为 **Sideport**（定位 GitHub 数万 Star 级开源开发者基础设施），确立以下四大核心工程标准（详见 [docs/05-opensource-blueprint.md](./05-opensource-blueprint.md)）：
 
-1. **[docs/01-mechanism-analysis.md](./01-mechanism-analysis.md)** —— 《底层技术机制深度剖析》：详尽拆解 PTY、ACP（含与早期 IBM ACP/A2A 辨析）、Headless SDK / 单写锁实证、Agent Hooks（含 Fail-Closed 避坑）与 MCP 正反向封装原理。
-2. **[docs/02-coding-agents-survey.md](./02-coding-agents-survey.md)** —— 《国内外主流 Coding Agent 全景调研》：涵盖 Claude Code、Codex、Cursor、Zed、OpenCode、Amp、Devin、通义灵码/Qwen Code、CodeBuddy、Trae、Kimi CLI、文心快码、智谱 GLM 等 13+ 款产品的七维实证对标矩阵。
-3. **[docs/03-architecture-and-roadmap.md](./03-architecture-and-roadmap.md)** —— 《受控临时会话网关架构设计与分阶段路线图》：详述 Golden Stack 架构、双层上下文四模式、三道纵深防线、全生命周期状态机与三期研发排期。
-4. **[docs/04-reference-gateway-spec.md](./04-reference-gateway-spec.md)** —— 《核心接口、ACP 权限拦截与 Hook 守卫参考规范》：提供可直接落地的 TypeScript 数据模型、双层上下文组装协议、ACP `session/request_permission` 拦截伪代码、Python `PreToolUse` 硬阻断脚本与 SQLite 哈希链审计表 DDL。
+### 6.1 第一前提：零侵入本地原生会话自动发现（Zero-Wrapper Local Discovery）
+不改变开发者在终端/IDE 中的原生工作习惯，启动即在 `<100ms` 内自动扫描并解析首发五大 Coding Agent 的本地磁盘存储：
+1. **Claude Code**：`~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`
+2. **OpenAI Codex**：`$CODEX_HOME/sessions/YYYY/MM/DD/*.jsonl`（默认 `~/.codex/sessions/...`）
+3. **OpenCode**：SQLite `opencode.db`（`project` / `session` / `message` / `part` 四表关系图，兼容 XDG 与 Windows `%LOCALAPPDATA%\opencode`）
+4. **Dsh (DeepSeek Harness, `@deepseek-ai/dsh`)**：`$DSH_HOME/sessions/`（支持原生事件流 JSONL / Zstd 压缩帧解压与 Cordis SQLite/JSON 存储后端，运行时通过 `dsh --profile acp` / `sdk` + `dsh --patch <guard.yaml>` 动态叠加只读沙箱插件）
+5. **CodeBuddy (`@tencent-ai/codebuddy-code`)**：`$CODEBUDDY_CONFIG_DIR/projects/<mangled-cwd>/<session-id>.jsonl`（运行时通过 `codebuddy --serve --strict-mcp-config --no-session-persistence` 派生纯内存无痕分支）
+
+### 6.2 高标准技术栈、六包解耦与工程美学 UI
+- **全栈严格类型化技术栈**：`TypeScript 5.8 Strict` + `pnpm Workspaces` + **Node.js 22 原生内置 `node:sqlite`**（零 `node-gyp` C++ 编译依赖，Windows/macOS/Linux 秒级安装） + `Hono` + `Zod` + `React 19` + `Vite 6` + `Tailwind CSS v4` + `@phosphor-icons/react` + `Motion`。
+- **六大正交子包**：`@sideport/protocol`（单一事实源契约）、`@sideport/discovery`（五引擎本地发现与凭证脱敏器）、`@sideport/adapters`（五引擎无头驱动与 Fail-Closed Hook/Patch 生成器）、`@sideport/gateway`（双层上下文裁剪、Fragment 票据、权限代理与 SHA-256 哈希链审计库）、`@sideport/cli`（命令行一键启动器）、`@sideport/web`（Linear/Zed 级高质感 Owner Studio、Live Watchtower 与免装 Guest Ephemeral Portal）。
+
+---
+
+## 七、 仓库深度专题文档索引
+
+本仓库已按模块沉淀完整的工程分析、开源架构规范与可运行全栈源码：
+
+1. **[docs/05-opensource-blueprint.md](./05-opensource-blueprint.md)** —— 《Sideport 开源旗舰蓝图》：五引擎本地原生会话发现精确映射、技术栈选型、六包模块拆分与 Anti-Slop UI 设计规范。
+2. **[docs/01-mechanism-analysis.md](./01-mechanism-analysis.md)** —— 《底层技术机制深度剖析》：详尽拆解 PTY、ACP（含与早期 IBM ACP/A2A 辨析）、Headless SDK / 单写锁实证、Agent Hooks（含 Fail-Closed 避坑）与 MCP 正反向封装原理。
+3. **[docs/02-coding-agents-survey.md](./02-coding-agents-survey.md)** —— 《国内外主流 Coding Agent 全景调研》：涵盖 Claude Code、Codex、Cursor、Zed、OpenCode、Amp、Devin、通义灵码/Qwen Code、CodeBuddy、Trae、Kimi CLI、文心快码、智谱 GLM 等产品的七维实证对标矩阵。
+4. **[docs/03-architecture-and-roadmap.md](./03-architecture-and-roadmap.md)** —— 《受控临时会话网关架构设计与分阶段路线图》：详述 Golden Stack 架构、双层上下文四模式、三道纵深防线、全生命周期状态机与三期研发排期。
+5. **[docs/04-reference-gateway-spec.md](./04-reference-gateway-spec.md)** —— 《核心接口、ACP 权限拦截与 Hook 守卫参考规范》：提供参考协议、ACP `session/request_permission` 拦截逻辑与审计表规范。
