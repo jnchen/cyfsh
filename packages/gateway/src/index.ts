@@ -1,4 +1,4 @@
-export type { SessionDiscoveryPort } from "@cyfsh/adapters";
+export type { DiscoveryScanOverview, SessionDiscoveryPort } from "@cyfsh/adapters";
 
 export {
   AuditLedger,

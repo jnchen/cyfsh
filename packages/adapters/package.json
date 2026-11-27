@@ -1,6 +1,6 @@
 {
   "name": "@cyfsh/adapters",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Headless runtime drivers, Cordis sandbox patches, and Fail-Closed PreToolUse hook generators for CYF (cyf.sh).",
   "homepage": "https://cyf.sh",
   "repository": {

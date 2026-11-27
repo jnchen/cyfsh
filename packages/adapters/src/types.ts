@@ -3,11 +3,19 @@ import type {
   ContextMode,
   DiscoveredSession,
   DiscoveredSessionDetail,
+  DiscoveryScanProgress,
   EngineHealthStatus,
   GuestSeedMessage,
   GuestTurnMessage,
   PermissionTier,
 } from "@cyfsh/protocol";
+
+export interface DiscoveryScanOverview {
+  engines: EngineHealthStatus[];
+  sessions: DiscoveredSession[];
+  elapsedMs: number;
+  fromCache: boolean;
+}
 
 /**
  * Structural port decoupling @cyfsh/gateway & @cyfsh/adapters from
@@ -20,6 +28,10 @@ export interface SessionDiscoveryPort {
     query?: string;
   }): Promise<DiscoveredSession[]>;
   getSessionDetail(sessionId: string): Promise<DiscoveredSessionDetail | null>;
+  scanOverview?(options?: {
+    refresh?: boolean;
+    onProgress?: (progress: DiscoveryScanProgress) => void;
+  }): Promise<DiscoveryScanOverview>;
 }
 
 /**

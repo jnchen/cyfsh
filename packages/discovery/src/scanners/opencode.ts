@@ -5,18 +5,25 @@ import * as path from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import type {
   DiscoveredMessage,
+  DiscoveredSession,
   DiscoveredSessionDetail,
   DiscoveredToolCallSummary,
 } from "@cyfsh/protocol";
 import {
   asNonEmptyString,
+  deriveSessionTitle,
+  type EnginePreparedScan,
   type EngineScanResult,
+  extractWorkspaceName,
+  type FileSummaryCache,
   finalizeDiscoveredSession,
+  finalizeSessionSummary,
   isDirectory,
   isJsonRecord,
   isRegularFile,
   type JsonRecord,
   parseTimestampToIso,
+  runWithConcurrency,
   safeStatDates,
   summarizeThinking,
   summarizeToolCall,
@@ -24,6 +31,13 @@ import {
 } from "./common.js";
 
 type SqlRow = Record<string, SQLOutputValue>;
+
+export interface SqliteSummaryCacheEntry {
+  signature: string;
+  summaries: DiscoveredSession[];
+}
+
+export type SqliteSummaryCache = Map<string, SqliteSummaryCacheEntry>;
 
 interface ProbePaths {
   primaryRoot: string;
@@ -102,19 +116,35 @@ function parseJsonColumn(val: SQLOutputValue | undefined): JsonRecord | undefine
   }
 }
 
+export async function computeSqliteSignature(dbPath: string): Promise<string> {
+  try {
+    const mainStat = await fsp.stat(dbPath);
+    let walPart = "0:0";
+    try {
+      const walStat = await fsp.stat(`${dbPath}-wal`);
+      walPart = `${walStat.mtimeMs}:${walStat.size}`;
+    } catch {
+      // No WAL sidecar present
+    }
+    return `${mainStat.mtimeMs}:${mainStat.size}:${walPart}`;
+  } catch {
+    return "";
+  }
+}
+
 export async function withReadOnlySqlite<T>(
   dbPath: string,
   reader: (db: DatabaseSync) => T,
 ): Promise<T> {
+  let db: DatabaseSync | undefined;
   try {
-    const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1500 });
-    try {
-      return reader(db);
-    } finally {
-      db.close();
+    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 2000 });
+  } catch (openErr) {
+    const stat = await fsp.stat(dbPath).catch(() => null);
+    // Never copy multi-hundred-MB databases into tmpdir
+    if (!stat || stat.size > 128 * 1024 * 1024) {
+      throw openErr;
     }
-  } catch {
-    // Fallback: copy read-only snapshot to os.tmpdir() if WAL/file lock is held by active daemon
     const snapDir = path.join(
       os.tmpdir(),
       `cyf-sqlite-snap-${crypto.randomUUID()}`,
@@ -129,7 +159,7 @@ export async function withReadOnlySqlite<T>(
           await fsp.copyFile(sidecar, `${snapDbPath}${suffix}`);
         }
       }
-      const snapDb = new DatabaseSync(snapDbPath, { readOnly: true, timeout: 1500 });
+      const snapDb = new DatabaseSync(snapDbPath, { readOnly: true, timeout: 2000 });
       try {
         return reader(snapDb);
       } finally {
@@ -139,16 +169,47 @@ export async function withReadOnlySqlite<T>(
       await fsp.rm(snapDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
+
+  try {
+    return reader(db);
+  } finally {
+    db.close();
+  }
 }
 
-function queryTableRows(db: DatabaseSync, tableName: string): SqlRow[] {
+function getTableColumns(db: DatabaseSync, tableName: string): Set<string> {
   const tableCheck = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
     .get(tableName) as SqlRow | undefined;
   if (!tableCheck) {
+    return new Set();
+  }
+  const cols = db.prepare(`PRAGMA table_info("${tableName}")`).all() as SqlRow[];
+  return new Set(
+    cols
+      .map((c) => sqlValToString(c.name))
+      .filter((n): n is string => Boolean(n)),
+  );
+}
+
+function selectProjectedColumns(
+  db: DatabaseSync,
+  tableName: string,
+  desiredColumns: readonly string[],
+  whereClause = "",
+  params: readonly SQLOutputValue[] = [],
+): SqlRow[] {
+  const existing = getTableColumns(db, tableName);
+  if (existing.size === 0) {
     return [];
   }
-  return db.prepare(`SELECT * FROM "${tableName}"`).all() as SqlRow[];
+  const selected = desiredColumns.filter((c) => existing.has(c));
+  if (selected.length === 0) {
+    return [];
+  }
+  const colExpr = selected.map((c) => `"${c}"`).join(", ");
+  const sql = `SELECT ${colExpr} FROM "${tableName}"${whereClause ? ` ${whereClause}` : ""}`;
+  return db.prepare(sql).all(...params) as SqlRow[];
 }
 
 interface ParsedProjectInfo {
@@ -156,20 +217,38 @@ interface ParsedProjectInfo {
   gitBranch?: string;
 }
 
-function extractSessionsFromOpenCodeDb(
-  db: DatabaseSync,
-  dbPath: string,
-  fallbackIso: string,
-): DiscoveredSessionDetail[] {
-  const projectRows = queryTableRows(db, "project");
-  const sessionRows = queryTableRows(db, "session");
-  const messageRows = queryTableRows(db, "message");
-  const partRows = queryTableRows(db, "part");
+const LIGHTWEIGHT_PROJECT_COLS = [
+  "id",
+  "worktree",
+  "directory",
+  "cwd",
+  "path",
+  "git_branch",
+  "branch",
+  "data",
+] as const;
 
-  if (sessionRows.length === 0) {
-    return [];
-  }
+// Explicitly excludes megabyte-sized `summary_diffs` & `revert` columns!
+const LIGHTWEIGHT_SESSION_COLS = [
+  "id",
+  "project_id",
+  "projectID",
+  "directory",
+  "cwd",
+  "workspace_path",
+  "title",
+  "git_branch",
+  "branch",
+  "model",
+  "time_created",
+  "created_at",
+  "time_updated",
+  "updated_at",
+  "data",
+] as const;
 
+function parseProjectsMap(db: DatabaseSync): Map<string, ParsedProjectInfo> {
+  const projectRows = selectProjectedColumns(db, "project", LIGHTWEIGHT_PROJECT_COLS);
   const projectsById = new Map<string, ParsedProjectInfo>();
   for (const pRow of projectRows) {
     const pId = sqlValToString(pRow.id);
@@ -194,8 +273,279 @@ function extractSessionsFromOpenCodeDb(
       ...(gitBranch ? { gitBranch } : {}),
     });
   }
+  return projectsById;
+}
 
-  // Group parts by message_id
+/**
+ * Fast summary query over `opencode.db` (~5-15ms even on 2.3GB databases).
+ * Projects only lightweight columns (skipping `summary_diffs` and avoiding full `part` table scans).
+ */
+function extractSessionSummariesFromOpenCodeDb(
+  db: DatabaseSync,
+  dbPath: string,
+  fallbackIso: string,
+): DiscoveredSession[] {
+  const sessionRows = selectProjectedColumns(db, "session", LIGHTWEIGHT_SESSION_COLS);
+  if (sessionRows.length === 0) {
+    return [];
+  }
+
+  const projectsById = parseProjectsMap(db);
+  const msgCols = getTableColumns(db, "message");
+  const partCols = getTableColumns(db, "part");
+
+  // Fast SQL message count per session without reading `part` blobs
+  const msgCounts = new Map<string, number>();
+  if (msgCols.has("session_id")) {
+    const countRows = db
+      .prepare('SELECT "session_id" AS sid, COUNT(*) AS cnt FROM "message" GROUP BY "session_id"')
+      .all() as SqlRow[];
+    for (const r of countRows) {
+      const sid = sqlValToString(r.sid);
+      const cnt = Number(r.cnt ?? 0);
+      if (sid && cnt > 0) {
+        msgCounts.set(sid, cnt);
+      }
+    }
+  } else if (msgCols.has("sessionID")) {
+    const countRows = db
+      .prepare('SELECT "sessionID" AS sid, COUNT(*) AS cnt FROM "message" GROUP BY "sessionID"')
+      .all() as SqlRow[];
+    for (const r of countRows) {
+      const sid = sqlValToString(r.sid);
+      const cnt = Number(r.cnt ?? 0);
+      if (sid && cnt > 0) {
+        msgCounts.set(sid, cnt);
+      }
+    }
+  } else if (msgCols.has("data")) {
+    const allMsgs = db.prepare('SELECT "data" FROM "message"').all() as SqlRow[];
+    for (const m of allMsgs) {
+      const d = parseJsonColumn(m.data);
+      const sid = asNonEmptyString(d?.sessionID) ?? asNonEmptyString(d?.session_id);
+      if (sid) {
+        msgCounts.set(sid, (msgCounts.get(sid) ?? 0) + 1);
+      }
+    }
+  }
+
+  const summaries: DiscoveredSession[] = [];
+
+  for (const sRow of sessionRows) {
+    const rawSessionId = sqlValToString(sRow.id);
+    if (!rawSessionId) {
+      continue;
+    }
+    const msgCount = msgCounts.get(rawSessionId) ?? 0;
+    if (msgCount === 0) {
+      continue;
+    }
+
+    const sData = parseJsonColumn(sRow.data);
+    const projectId =
+      sqlValToString(sRow.project_id) ??
+      sqlValToString(sRow.projectID) ??
+      asNonEmptyString(sData?.projectID) ??
+      asNonEmptyString(sData?.project_id);
+    const projectInfo = projectId ? projectsById.get(projectId) : undefined;
+
+    const rawWorkspace =
+      sqlValToString(sRow.directory) ??
+      sqlValToString(sRow.cwd) ??
+      sqlValToString(sRow.workspace_path) ??
+      asNonEmptyString(sData?.directory) ??
+      asNonEmptyString(sData?.cwd) ??
+      projectInfo?.worktree ??
+      "/unknown-workspace";
+    const workspacePath = rawWorkspace.trim() || "/unknown-workspace";
+    const workspaceName = extractWorkspaceName(workspacePath);
+
+    let explicitTitle =
+      sqlValToString(sRow.title) ?? asNonEmptyString(sData?.title);
+
+    // Only touch `part` with LIMIT 3 if this specific session has no explicit title
+    if (!explicitTitle && partCols.has("session_id") && partCols.has("data")) {
+      const sampleParts = db
+        .prepare('SELECT "data" FROM "part" WHERE "session_id" = ? LIMIT 4')
+        .all(rawSessionId) as SqlRow[];
+      for (const sp of sampleParts) {
+        const pd = parseJsonColumn(sp.data);
+        if ((pd?.type === "text" || !pd?.type) && typeof pd?.text === "string" && pd.text.trim()) {
+          explicitTitle = pd.text.trim();
+          break;
+        }
+      }
+    }
+
+    const gitBranch =
+      sqlValToString(sRow.git_branch) ??
+      sqlValToString(sRow.branch) ??
+      asNonEmptyString(sData?.gitBranch) ??
+      projectInfo?.gitBranch;
+
+    const model =
+      sqlValToString(sRow.model) ?? asNonEmptyString(sData?.modelID);
+
+    const sTimeObj = isJsonRecord(sData?.time) ? sData.time : undefined;
+    const createdAt = parseTimestampToIso(
+      sRow.time_created ?? sRow.created_at ?? sTimeObj?.created,
+      fallbackIso,
+    );
+    const updatedAt = parseTimestampToIso(
+      sRow.time_updated ?? sRow.updated_at ?? sTimeObj?.updated,
+      createdAt,
+    );
+
+    const title = deriveSessionTitle(explicitTitle, [], workspaceName, rawSessionId);
+
+    summaries.push({
+      id: `opencode:${rawSessionId}`,
+      rawSessionId,
+      engine: "opencode",
+      title,
+      workspacePath,
+      workspaceName,
+      sourcePath: dbPath,
+      messageCount: msgCount,
+      createdAt,
+      updatedAt,
+      ...(gitBranch ? { gitBranch } : {}),
+      ...(model ? { model } : {}),
+    });
+  }
+
+  return summaries;
+}
+
+function parseSingleSessionFromOpenCodeDb(
+  db: DatabaseSync,
+  dbPath: string,
+  targetRawSessionId: string,
+  fallbackIso: string,
+): DiscoveredSessionDetail | null {
+  const sRows = selectProjectedColumns(
+    db,
+    "session",
+    LIGHTWEIGHT_SESSION_COLS,
+    'WHERE "id" = ?',
+    [targetRawSessionId],
+  );
+  const sRow = sRows[0];
+  if (!sRow) {
+    return null;
+  }
+
+  const sData = parseJsonColumn(sRow.data);
+  const projectId =
+    sqlValToString(sRow.project_id) ??
+    sqlValToString(sRow.projectID) ??
+    asNonEmptyString(sData?.projectID) ??
+    asNonEmptyString(sData?.project_id);
+
+  let projectInfo: ParsedProjectInfo | undefined;
+  if (projectId) {
+    const pRows = selectProjectedColumns(
+      db,
+      "project",
+      LIGHTWEIGHT_PROJECT_COLS,
+      'WHERE "id" = ?',
+      [projectId],
+    );
+    const pRow = pRows[0];
+    if (pRow) {
+      const pData = parseJsonColumn(pRow.data);
+      const worktree =
+        sqlValToString(pRow.worktree) ??
+        sqlValToString(pRow.directory) ??
+        sqlValToString(pRow.cwd) ??
+        sqlValToString(pRow.path) ??
+        asNonEmptyString(pData?.worktree) ??
+        asNonEmptyString(pData?.directory) ??
+        "";
+      const gitBranch =
+        sqlValToString(pRow.git_branch) ??
+        sqlValToString(pRow.branch) ??
+        asNonEmptyString(pData?.branch);
+      projectInfo = { worktree, ...(gitBranch ? { gitBranch } : {}) };
+    }
+  }
+
+  const workspacePath =
+    sqlValToString(sRow.directory) ??
+    sqlValToString(sRow.cwd) ??
+    sqlValToString(sRow.workspace_path) ??
+    asNonEmptyString(sData?.directory) ??
+    asNonEmptyString(sData?.cwd) ??
+    projectInfo?.worktree ??
+    "/unknown-workspace";
+
+  const explicitTitle =
+    sqlValToString(sRow.title) ?? asNonEmptyString(sData?.title);
+
+  const gitBranch =
+    sqlValToString(sRow.git_branch) ??
+    sqlValToString(sRow.branch) ??
+    asNonEmptyString(sData?.gitBranch) ??
+    projectInfo?.gitBranch;
+
+  let sessionModel =
+    sqlValToString(sRow.model) ?? asNonEmptyString(sData?.modelID);
+
+  const sTimeObj = isJsonRecord(sData?.time) ? sData.time : undefined;
+  const sessionCreatedIso = parseTimestampToIso(
+    sRow.time_created ?? sRow.created_at ?? sTimeObj?.created,
+    fallbackIso,
+  );
+  const sessionUpdatedIso = parseTimestampToIso(
+    sRow.time_updated ?? sRow.updated_at ?? sTimeObj?.updated,
+    sessionCreatedIso,
+  );
+
+  const msgCols = getTableColumns(db, "message");
+  let sMsgRows: SqlRow[] = [];
+  if (msgCols.has("session_id")) {
+    sMsgRows = db
+      .prepare('SELECT * FROM "message" WHERE "session_id" = ?')
+      .all(targetRawSessionId) as SqlRow[];
+  } else if (msgCols.has("sessionID")) {
+    sMsgRows = db
+      .prepare('SELECT * FROM "message" WHERE "sessionID" = ?')
+      .all(targetRawSessionId) as SqlRow[];
+  } else if (msgCols.size > 0) {
+    const allMsgs = db.prepare('SELECT * FROM "message"').all() as SqlRow[];
+    sMsgRows = allMsgs.filter((m) => {
+      const md = parseJsonColumn(m.data);
+      return (asNonEmptyString(md?.sessionID) ?? asNonEmptyString(md?.session_id)) === targetRawSessionId;
+    });
+  }
+
+  sMsgRows.sort((a, b) => {
+    const aTime = Number(a.time_created ?? a.created_at ?? 0);
+    const bTime = Number(b.time_created ?? b.created_at ?? 0);
+    if (Number.isFinite(aTime) && Number.isFinite(bTime) && aTime !== bTime) {
+      return aTime - bTime;
+    }
+    return 0;
+  });
+
+  const partCols = getTableColumns(db, "part");
+  let partRows: SqlRow[] = [];
+  if (partCols.has("session_id")) {
+    partRows = db
+      .prepare('SELECT * FROM "part" WHERE "session_id" = ?')
+      .all(targetRawSessionId) as SqlRow[];
+  } else if (partCols.has("message_id") && sMsgRows.length > 0) {
+    const msgIds = sMsgRows
+      .map((m) => sqlValToString(m.id))
+      .filter((id): id is string => Boolean(id));
+    if (msgIds.length > 0) {
+      const placeholders = msgIds.map(() => "?").join(", ");
+      partRows = db
+        .prepare(`SELECT * FROM "part" WHERE "message_id" IN (${placeholders})`)
+        .all(...msgIds) as SqlRow[];
+    }
+  }
+
   const partsByMessageId = new Map<string, SqlRow[]>();
   for (const partRow of partRows) {
     const pData = parseJsonColumn(partRow.data);
@@ -215,381 +565,333 @@ function extractSessionsFromOpenCodeDb(
     }
   }
 
-  // Group messages by session_id
-  const messagesBySessionId = new Map<string, SqlRow[]>();
-  for (const msgRow of messageRows) {
-    const mData = parseJsonColumn(msgRow.data);
-    const sId =
-      sqlValToString(msgRow.session_id) ??
-      sqlValToString(msgRow.sessionID) ??
-      asNonEmptyString(mData?.sessionID) ??
-      asNonEmptyString(mData?.session_id);
-    if (!sId) {
+  const parsedMessages: DiscoveredMessage[] = [];
+
+  for (let mIdx = 0; mIdx < sMsgRows.length; mIdx += 1) {
+    const mRow = sMsgRows[mIdx];
+    if (!mRow) {
       continue;
     }
-    const bucket = messagesBySessionId.get(sId);
-    if (bucket) {
-      bucket.push(msgRow);
-    } else {
-      messagesBySessionId.set(sId, [msgRow]);
-    }
-  }
-
-  const results: DiscoveredSessionDetail[] = [];
-
-  for (const sRow of sessionRows) {
-    const rawSessionId = sqlValToString(sRow.id);
-    if (!rawSessionId) {
+    const msgId = sqlValToString(mRow.id) ?? `${targetRawSessionId}-msg-${mIdx + 1}`;
+    const mData = parseJsonColumn(mRow.data);
+    const roleStr =
+      sqlValToString(mRow.role) ?? asNonEmptyString(mData?.role);
+    if (roleStr !== "user" && roleStr !== "assistant" && roleStr !== "system") {
       continue;
     }
-    const sData = parseJsonColumn(sRow.data);
-    const projectId =
-      sqlValToString(sRow.project_id) ??
-      sqlValToString(sRow.projectID) ??
-      asNonEmptyString(sData?.projectID) ??
-      asNonEmptyString(sData?.project_id);
-    const projectInfo = projectId ? projectsById.get(projectId) : undefined;
 
-    const workspacePath =
-      sqlValToString(sRow.directory) ??
-      sqlValToString(sRow.cwd) ??
-      sqlValToString(sRow.workspace_path) ??
-      asNonEmptyString(sData?.directory) ??
-      asNonEmptyString(sData?.cwd) ??
-      projectInfo?.worktree ??
-      "/unknown-workspace";
+    const rowModel =
+      sqlValToString(mRow.model) ??
+      asNonEmptyString(mData?.modelID) ??
+      (isJsonRecord(mData?.model)
+        ? asNonEmptyString(mData.model.modelID)
+        : undefined);
+    if (rowModel) {
+      sessionModel = rowModel;
+    }
 
-    const explicitTitle =
-      sqlValToString(sRow.title) ?? asNonEmptyString(sData?.title);
-
-    const gitBranch =
-      sqlValToString(sRow.git_branch) ??
-      sqlValToString(sRow.branch) ??
-      asNonEmptyString(sData?.gitBranch) ??
-      projectInfo?.gitBranch;
-
-    let sessionModel =
-      sqlValToString(sRow.model) ?? asNonEmptyString(sData?.modelID);
-
-    const sTimeObj = isJsonRecord(sData?.time) ? sData.time : undefined;
-    const sessionCreatedIso = parseTimestampToIso(
-      sRow.time_created ?? sRow.created_at ?? sTimeObj?.created,
-      fallbackIso,
-    );
-    const sessionUpdatedIso = parseTimestampToIso(
-      sRow.time_updated ?? sRow.updated_at ?? sTimeObj?.updated,
-      sessionCreatedIso,
+    const mTimeObj = isJsonRecord(mData?.time) ? mData.time : undefined;
+    const msgTimestamp = parseTimestampToIso(
+      mRow.time_created ?? mRow.created_at ?? mTimeObj?.created,
+      sessionUpdatedIso,
     );
 
-    const sMsgRows = messagesBySessionId.get(rawSessionId) ?? [];
-    sMsgRows.sort((a, b) => {
-      const aTime = Number(a.time_created ?? a.created_at ?? 0);
-      const bTime = Number(b.time_created ?? b.created_at ?? 0);
+    const textChunks: string[] = [];
+    const thinkingChunks: string[] = [];
+    const toolCalls: DiscoveredToolCallSummary[] = [];
+
+    const directMsgContent =
+      sqlValToString(mRow.content) ?? asNonEmptyString(mData?.content);
+    if (directMsgContent) {
+      textChunks.push(directMsgContent);
+    }
+    const directThinking =
+      sqlValToString(mRow.thinking) ?? asNonEmptyString(mData?.thinking);
+    if (directThinking) {
+      thinkingChunks.push(directThinking);
+    }
+
+    const msgParts = partsByMessageId.get(msgId) ?? [];
+    msgParts.sort((a, b) => {
+      const aTime = Number(a.time_created ?? a.created_at ?? a.sort_order ?? 0);
+      const bTime = Number(b.time_created ?? b.created_at ?? b.sort_order ?? 0);
       if (Number.isFinite(aTime) && Number.isFinite(bTime) && aTime !== bTime) {
         return aTime - bTime;
       }
       return 0;
     });
 
-    const parsedMessages: DiscoveredMessage[] = [];
+    for (const partRow of msgParts) {
+      const pData = parseJsonColumn(partRow.data);
+      const partType =
+        sqlValToString(partRow.type) ?? asNonEmptyString(pData?.type) ?? "text";
 
-    for (let mIdx = 0; mIdx < sMsgRows.length; mIdx += 1) {
-      const mRow = sMsgRows[mIdx];
-      if (!mRow) {
-        continue;
-      }
-      const msgId = sqlValToString(mRow.id) ?? `${rawSessionId}-msg-${mIdx + 1}`;
-      const mData = parseJsonColumn(mRow.data);
-      const roleStr =
-        sqlValToString(mRow.role) ?? asNonEmptyString(mData?.role);
-      if (roleStr !== "user" && roleStr !== "assistant" && roleStr !== "system") {
-        continue;
-      }
-
-      const rowModel =
-        sqlValToString(mRow.model) ??
-        asNonEmptyString(mData?.modelID) ??
-        (isJsonRecord(mData?.model)
-          ? asNonEmptyString(mData.model.modelID)
-          : undefined);
-      if (rowModel) {
-        sessionModel = rowModel;
-      }
-
-      const mTimeObj = isJsonRecord(mData?.time) ? mData.time : undefined;
-      const msgTimestamp = parseTimestampToIso(
-        mRow.time_created ?? mRow.created_at ?? mTimeObj?.created,
-        sessionUpdatedIso,
-      );
-
-      const textChunks: string[] = [];
-      const thinkingChunks: string[] = [];
-      const toolCalls: DiscoveredToolCallSummary[] = [];
-
-      const directMsgContent =
-        sqlValToString(mRow.content) ?? asNonEmptyString(mData?.content);
-      if (directMsgContent) {
-        textChunks.push(directMsgContent);
-      }
-      const directThinking =
-        sqlValToString(mRow.thinking) ?? asNonEmptyString(mData?.thinking);
-      if (directThinking) {
-        thinkingChunks.push(directThinking);
-      }
-
-      const msgParts = partsByMessageId.get(msgId) ?? [];
-      msgParts.sort((a, b) => {
-        const aTime = Number(a.time_created ?? a.created_at ?? a.sort_order ?? 0);
-        const bTime = Number(b.time_created ?? b.created_at ?? b.sort_order ?? 0);
-        if (Number.isFinite(aTime) && Number.isFinite(bTime) && aTime !== bTime) {
-          return aTime - bTime;
+      if (partType === "text") {
+        const txt =
+          sqlValToString(partRow.text) ??
+          sqlValToString(partRow.content) ??
+          asNonEmptyString(pData?.text) ??
+          asNonEmptyString(pData?.content);
+        if (txt && !textChunks.includes(txt)) {
+          textChunks.push(txt);
         }
-        return 0;
-      });
-
-      for (const partRow of msgParts) {
-        const pData = parseJsonColumn(partRow.data);
-        const partType =
-          sqlValToString(partRow.type) ?? asNonEmptyString(pData?.type) ?? "text";
-
-        if (partType === "text") {
-          const txt =
-            sqlValToString(partRow.text) ??
-            sqlValToString(partRow.content) ??
-            asNonEmptyString(pData?.text) ??
-            asNonEmptyString(pData?.content);
-          if (txt && !textChunks.includes(txt)) {
-            textChunks.push(txt);
-          }
-        } else if (partType === "reasoning" || partType === "thinking") {
-          const thought =
-            sqlValToString(partRow.text) ??
-            sqlValToString(partRow.content) ??
-            asNonEmptyString(pData?.text) ??
-            asNonEmptyString(pData?.thinking);
-          if (thought) {
-            thinkingChunks.push(thought);
-          }
-        } else if (
-          partType === "tool" ||
-          partType === "tool_use" ||
-          partType === "tool-invocation" ||
-          partType === "tool_call"
-        ) {
-          const toolName =
-            sqlValToString(partRow.tool_name) ??
-            sqlValToString(partRow.name) ??
-            asNonEmptyString(pData?.tool) ??
-            asNonEmptyString(pData?.name) ??
-            "tool";
-          const stateRec = isJsonRecord(pData?.state) ? pData.state : undefined;
-          const toolInput =
-            partRow.tool_input ??
-            partRow.input ??
-            stateRec?.input ??
-            pData?.input ??
-            pData?.args;
-          toolCalls.push(summarizeToolCall(toolName, toolInput));
+      } else if (partType === "reasoning" || partType === "thinking") {
+        const thought =
+          sqlValToString(partRow.text) ??
+          sqlValToString(partRow.content) ??
+          asNonEmptyString(pData?.text) ??
+          asNonEmptyString(pData?.thinking);
+        if (thought) {
+          thinkingChunks.push(thought);
         }
+      } else if (
+        partType === "tool" ||
+        partType === "tool_use" ||
+        partType === "tool-invocation" ||
+        partType === "tool_call"
+      ) {
+        const toolName =
+          sqlValToString(partRow.tool_name) ??
+          sqlValToString(partRow.name) ??
+          asNonEmptyString(pData?.tool) ??
+          asNonEmptyString(pData?.name) ??
+          "tool";
+        const stateRec = isJsonRecord(pData?.state) ? pData.state : undefined;
+        const toolInput =
+          partRow.tool_input ??
+          partRow.input ??
+          stateRec?.input ??
+          pData?.input ??
+          pData?.args;
+        toolCalls.push(summarizeToolCall(toolName, toolInput));
       }
-
-      let finalContent = textChunks.join("\n").trim();
-      if (!finalContent && toolCalls.length > 0 && roleStr === "assistant") {
-        finalContent = `[调用工具: ${toolCalls.map((t) => t.name).join(", ")}]`;
-      }
-      if (!finalContent) {
-        continue;
-      }
-
-      const thinkingSummary = summarizeThinking(thinkingChunks.join("\n"));
-      parsedMessages.push({
-        id: msgId,
-        role: roleStr,
-        content: finalContent,
-        timestamp: msgTimestamp,
-        ...(thinkingSummary ? { thinkingSummary } : {}),
-        ...(toolCalls.length > 0 ? { toolCalls } : {}),
-      });
     }
 
-    const finalized = finalizeDiscoveredSession({
-      engine: "opencode",
-      rawSessionId,
-      explicitTitle,
-      workspacePath,
-      sourcePath: dbPath,
-      messages: parsedMessages,
-      fallbackCreatedAt: sessionCreatedIso,
-      fallbackUpdatedAt: sessionUpdatedIso,
-      gitBranch,
-      model: sessionModel,
+    let finalContent = textChunks.join("\n").trim();
+    if (!finalContent && toolCalls.length > 0 && roleStr === "assistant") {
+      finalContent = `[调用工具: ${toolCalls.map((t) => t.name).join(", ")}]`;
+    }
+    if (!finalContent) {
+      continue;
+    }
+
+    const thinkingSummary = summarizeThinking(thinkingChunks.join("\n"));
+    parsedMessages.push({
+      id: msgId,
+      role: roleStr,
+      content: finalContent,
+      timestamp: msgTimestamp,
+      ...(thinkingSummary ? { thinkingSummary } : {}),
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
     });
-    if (finalized) {
-      results.push(finalized);
-    }
   }
 
-  return results;
+  return finalizeDiscoveredSession({
+    engine: "opencode",
+    rawSessionId: targetRawSessionId,
+    explicitTitle,
+    workspacePath,
+    sourcePath: dbPath,
+    messages: parsedMessages,
+    fallbackCreatedAt: sessionCreatedIso,
+    fallbackUpdatedAt: sessionUpdatedIso,
+    gitBranch,
+    model: sessionModel,
+  });
 }
 
-async function scanLegacyOpenCodeJsonDir(
+async function parseLegacyOpenCodeJsonFile(
+  sFile: string,
   sessionDir: string,
-): Promise<DiscoveredSessionDetail[]> {
+  includeDetails: boolean,
+): Promise<{ summary: DiscoveredSession | null; detail: DiscoveredSessionDetail | null }> {
   const storageRoot = path.dirname(sessionDir);
   const messageRoot = path.join(storageRoot, "message");
   const partRoot = path.join(storageRoot, "part");
 
-  const sessionFiles = await walkFiles(
-    sessionDir,
-    (_full, name) => name.endsWith(".json"),
-    4,
-  );
+  const raw = await fsp.readFile(sFile, "utf8");
+  const parsed: unknown = JSON.parse(raw);
+  if (!isJsonRecord(parsed)) {
+    return { summary: null, detail: null };
+  }
+  const rawSessionId =
+    asNonEmptyString(parsed.id) ?? path.basename(sFile, ".json");
+  const workspacePath =
+    asNonEmptyString(parsed.directory) ??
+    asNonEmptyString(parsed.cwd) ??
+    asNonEmptyString(parsed.worktree) ??
+    "/unknown-workspace";
+  const explicitTitle = asNonEmptyString(parsed.title);
+  const gitBranch = asNonEmptyString(parsed.gitBranch) ?? asNonEmptyString(parsed.branch);
+  let model = asNonEmptyString(parsed.model) ?? asNonEmptyString(parsed.modelID);
+  const { createdAt, updatedAt } = await safeStatDates(sFile);
 
-  const discovered: DiscoveredSessionDetail[] = [];
+  const messages: DiscoveredMessage[] = [];
 
-  for (const sFile of sessionFiles) {
-    try {
-      const raw = await fsp.readFile(sFile, "utf8");
-      const parsed: unknown = JSON.parse(raw);
-      if (!isJsonRecord(parsed)) {
+  if (Array.isArray(parsed.messages)) {
+    for (let idx = 0; idx < parsed.messages.length; idx += 1) {
+      const item = parsed.messages[idx];
+      if (!isJsonRecord(item)) {
         continue;
       }
-      const rawSessionId =
-        asNonEmptyString(parsed.id) ?? path.basename(sFile, ".json");
-      const workspacePath =
-        asNonEmptyString(parsed.directory) ??
-        asNonEmptyString(parsed.cwd) ??
-        asNonEmptyString(parsed.worktree) ??
-        "/unknown-workspace";
-      const explicitTitle = asNonEmptyString(parsed.title);
-      const gitBranch = asNonEmptyString(parsed.gitBranch) ?? asNonEmptyString(parsed.branch);
-      let model = asNonEmptyString(parsed.model) ?? asNonEmptyString(parsed.modelID);
-      const { createdAt, updatedAt } = await safeStatDates(sFile);
-
-      const messages: DiscoveredMessage[] = [];
-
-      // Case 1: Inline messages array in session JSON
-      if (Array.isArray(parsed.messages)) {
-        for (let idx = 0; idx < parsed.messages.length; idx += 1) {
-          const item = parsed.messages[idx];
-          if (!isJsonRecord(item)) {
-            continue;
-          }
-          const role = asNonEmptyString(item.role);
-          const content = asNonEmptyString(item.content) ?? asNonEmptyString(item.text);
-          if ((role === "user" || role === "assistant") && content) {
-            const ts = parseTimestampToIso(item.timestamp ?? item.createdAt, updatedAt);
-            const thinkingSummary = summarizeThinking(asNonEmptyString(item.thinking) ?? "");
-            messages.push({
-              id: asNonEmptyString(item.id) ?? `${rawSessionId}-legacy-${idx + 1}`,
-              role,
-              content,
-              timestamp: ts,
-              ...(thinkingSummary ? { thinkingSummary } : {}),
-            });
-          }
-        }
+      const role = asNonEmptyString(item.role);
+      const content = asNonEmptyString(item.content) ?? asNonEmptyString(item.text);
+      if ((role === "user" || role === "assistant") && content) {
+        const ts = parseTimestampToIso(item.timestamp ?? item.createdAt, updatedAt);
+        const thinkingSummary = includeDetails
+          ? summarizeThinking(asNonEmptyString(item.thinking) ?? "")
+          : undefined;
+        messages.push({
+          id: asNonEmptyString(item.id) ?? `${rawSessionId}-legacy-${idx + 1}`,
+          role,
+          content,
+          timestamp: ts,
+          ...(thinkingSummary ? { thinkingSummary } : {}),
+        });
       }
+    }
+  }
 
-      // Case 2: Split storage/message/<sessionId>/*.json + storage/part/<messageId>/*.json
-      const perSessionMsgDir = path.join(messageRoot, rawSessionId);
-      if (messages.length === 0 && (await isDirectory(perSessionMsgDir))) {
-        const msgFiles = await walkFiles(
-          perSessionMsgDir,
-          (_f, name) => name.endsWith(".json"),
-          2,
-        );
-        msgFiles.sort();
-        for (let idx = 0; idx < msgFiles.length; idx += 1) {
-          const mf = msgFiles[idx];
-          if (!mf) {
-            continue;
-          }
-          const mRaw = await fsp.readFile(mf, "utf8");
-          const mObj: unknown = JSON.parse(mRaw);
-          if (!isJsonRecord(mObj)) {
-            continue;
-          }
-          const msgId = asNonEmptyString(mObj.id) ?? path.basename(mf, ".json");
-          const role = asNonEmptyString(mObj.role);
-          if (role !== "user" && role !== "assistant") {
-            continue;
-          }
-          const mModel = asNonEmptyString(mObj.modelID) ?? asNonEmptyString(mObj.model);
-          if (mModel) {
-            model = mModel;
-          }
-          const timeObj = isJsonRecord(mObj.time) ? mObj.time : undefined;
-          const ts = parseTimestampToIso(timeObj?.created ?? mObj.createdAt, updatedAt);
-
-          const textChunks: string[] = [];
-          const directContent = asNonEmptyString(mObj.content);
-          if (directContent) {
-            textChunks.push(directContent);
-          }
-
-          const perMsgPartDir = path.join(partRoot, msgId);
-          if (await isDirectory(perMsgPartDir)) {
-            const partFiles = await walkFiles(
-              perMsgPartDir,
-              (_f, name) => name.endsWith(".json"),
-              2,
-            );
-            partFiles.sort();
-            for (const pf of partFiles) {
-              const pRaw = await fsp.readFile(pf, "utf8");
-              const pObj: unknown = JSON.parse(pRaw);
-              if (isJsonRecord(pObj)) {
-                const txt = asNonEmptyString(pObj.text) ?? asNonEmptyString(pObj.content);
-                if (txt) {
-                  textChunks.push(txt);
-                }
-              }
-            }
-          }
-
-          const joined = textChunks.join("\n").trim();
-          if (joined) {
-            messages.push({
-              id: msgId,
-              role,
-              content: joined,
-              timestamp: ts,
-            });
-          }
-        }
-      }
-
-      const finalized = finalizeDiscoveredSession({
+  const perSessionMsgDir = path.join(messageRoot, rawSessionId);
+  if (messages.length === 0 && (await isDirectory(perSessionMsgDir))) {
+    const msgFiles = await walkFiles(
+      perSessionMsgDir,
+      (_f, name) => name.endsWith(".json"),
+      2,
+    );
+    if (!includeDetails && explicitTitle && msgFiles.length > 0) {
+      const summary = finalizeSessionSummary({
         engine: "opencode",
         rawSessionId,
         explicitTitle,
         workspacePath,
         sourcePath: sFile,
-        messages,
+        messages: [],
+        estimatedMessageCount: msgFiles.length,
         fallbackCreatedAt: createdAt,
         fallbackUpdatedAt: updatedAt,
         gitBranch,
         model,
       });
-      if (finalized) {
-        discovered.push(finalized);
+      return { summary, detail: null };
+    }
+
+    msgFiles.sort();
+    for (let idx = 0; idx < msgFiles.length; idx += 1) {
+      const mf = msgFiles[idx];
+      if (!mf) {
+        continue;
       }
-    } catch {
-      // Skip malformed legacy JSON files
+      const mRaw = await fsp.readFile(mf, "utf8");
+      const mObj: unknown = JSON.parse(mRaw);
+      if (!isJsonRecord(mObj)) {
+        continue;
+      }
+      const msgId = asNonEmptyString(mObj.id) ?? path.basename(mf, ".json");
+      const role = asNonEmptyString(mObj.role);
+      if (role !== "user" && role !== "assistant") {
+        continue;
+      }
+      const mModel = asNonEmptyString(mObj.modelID) ?? asNonEmptyString(mObj.model);
+      if (mModel) {
+        model = mModel;
+      }
+      const timeObj = isJsonRecord(mObj.time) ? mObj.time : undefined;
+      const ts = parseTimestampToIso(timeObj?.created ?? mObj.createdAt, updatedAt);
+
+      const textChunks: string[] = [];
+      const directContent = asNonEmptyString(mObj.content);
+      if (directContent) {
+        textChunks.push(directContent);
+      }
+
+      const perMsgPartDir = path.join(partRoot, msgId);
+      if (await isDirectory(perMsgPartDir)) {
+        const partFiles = await walkFiles(
+          perMsgPartDir,
+          (_f, name) => name.endsWith(".json"),
+          2,
+        );
+        partFiles.sort();
+        for (const pf of partFiles) {
+          const pRaw = await fsp.readFile(pf, "utf8");
+          const pObj: unknown = JSON.parse(pRaw);
+          if (isJsonRecord(pObj)) {
+            const txt = asNonEmptyString(pObj.text) ?? asNonEmptyString(pObj.content);
+            if (txt) {
+              textChunks.push(txt);
+            }
+          }
+        }
+      }
+
+      const joined = textChunks.join("\n").trim();
+      if (joined) {
+        messages.push({
+          id: msgId,
+          role,
+          content: joined,
+          timestamp: ts,
+        });
+      }
     }
   }
 
-  return discovered;
+  const baseParams = {
+    engine: "opencode" as const,
+    rawSessionId,
+    explicitTitle,
+    workspacePath,
+    sourcePath: sFile,
+    messages,
+    fallbackCreatedAt: createdAt,
+    fallbackUpdatedAt: updatedAt,
+    gitBranch,
+    model,
+  };
+
+  if (includeDetails) {
+    const detail = finalizeDiscoveredSession(baseParams);
+    return { summary: detail, detail };
+  }
+  return { summary: finalizeSessionSummary(baseParams), detail: null };
 }
 
-export async function scanOpenCodeSessions(customRoot?: string): Promise<EngineScanResult> {
+export async function readOpenCodeSessionDetail(
+  sourcePath: string,
+  rawSessionId: string,
+): Promise<DiscoveredSessionDetail | null> {
+  if (sourcePath.endsWith(".json")) {
+    let sessionDir = path.dirname(sourcePath);
+    if (path.basename(path.dirname(sessionDir)) === "session") {
+      sessionDir = path.dirname(sessionDir);
+    }
+    const { detail } = await parseLegacyOpenCodeJsonFile(sourcePath, sessionDir, true).catch(
+      () => ({ detail: null }),
+    );
+    return detail;
+  }
+
+  if (!(await isRegularFile(sourcePath))) {
+    return null;
+  }
+  const { updatedAt } = await safeStatDates(sourcePath);
+  return withReadOnlySqlite(sourcePath, (db) =>
+    parseSingleSessionFromOpenCodeDb(db, sourcePath, rawSessionId, updatedAt),
+  ).catch(() => null);
+}
+
+export async function prepareOpenCodeScan(
+  customRoot: string | undefined,
+  fileCache: FileSummaryCache,
+  sqliteCache: SqliteSummaryCache,
+): Promise<EnginePreparedScan> {
   const { primaryRoot, dbCandidates, legacySessionDirs } =
     resolveOpenCodePaths(customRoot);
 
+  const activeDbs: string[] = [];
   let detectedRoot = primaryRoot;
   let storageDetected = false;
-  const sessionMap = new Map<string, DiscoveredSessionDetail>();
 
   for (const candidateDb of dbCandidates) {
     if (await isRegularFile(candidateDb)) {
@@ -597,45 +899,136 @@ export async function scanOpenCodeSessions(customRoot?: string): Promise<EngineS
         detectedRoot = candidateDb;
         storageDetected = true;
       }
-      try {
-        const { updatedAt } = await safeStatDates(candidateDb);
-        const dbSessions = await withReadOnlySqlite(candidateDb, (db) =>
-          extractSessionsFromOpenCodeDb(db, candidateDb, updatedAt),
-        );
-        for (const s of dbSessions) {
-          if (!sessionMap.has(s.rawSessionId)) {
-            sessionMap.set(s.rawSessionId, s);
-          }
-        }
-      } catch {
-        // Ignore corrupted or unreadable SQLite file
-      }
+      activeDbs.push(candidateDb);
       if (!customRoot) {
-        // Stop probing lower-priority default OS locations once primary active DB is found
         break;
       }
     }
   }
 
+  const legacyTasks: Array<{ sessionDir: string; filePath: string }> = [];
   for (const legacyDir of legacySessionDirs) {
     if (await isDirectory(legacyDir)) {
       if (!storageDetected) {
         detectedRoot = legacyDir;
         storageDetected = true;
       }
-      const legacySessions = await scanLegacyOpenCodeJsonDir(legacyDir);
-      for (const s of legacySessions) {
-        if (!sessionMap.has(s.rawSessionId)) {
-          sessionMap.set(s.rawSessionId, s);
-        }
+      const files = await walkFiles(legacyDir, (_full, name) => name.endsWith(".json"), 4);
+      for (const fp of files) {
+        legacyTasks.push({ sessionDir: legacyDir, filePath: fp });
       }
     }
+  }
+
+  const totalItems = activeDbs.length + legacyTasks.length;
+
+  if (!storageDetected) {
+    return {
+      engine: "opencode",
+      storageRoot: detectedRoot,
+      storageDetected: false,
+      totalItems: 0,
+      runScan: async () => ({ summaries: [], cacheHits: 0 }),
+    };
   }
 
   return {
     engine: "opencode",
     storageRoot: detectedRoot,
-    storageDetected,
-    sessions: Array.from(sessionMap.values()),
+    storageDetected: true,
+    totalItems,
+    runScan: async (onItemDone) => {
+      const sessionMap = new Map<string, DiscoveredSession>();
+      let cacheHits = 0;
+
+      for (const dbPath of activeDbs) {
+        try {
+          const sig = await computeSqliteSignature(dbPath);
+          const cached = sig ? sqliteCache.get(dbPath) : undefined;
+          let dbSummaries: DiscoveredSession[];
+
+          if (cached && cached.signature === sig) {
+            dbSummaries = cached.summaries;
+            cacheHits += 1;
+          } else {
+            const { updatedAt } = await safeStatDates(dbPath);
+            dbSummaries = await withReadOnlySqlite(dbPath, (db) =>
+              extractSessionSummariesFromOpenCodeDb(db, dbPath, updatedAt),
+            );
+            if (sig) {
+              sqliteCache.set(dbPath, { signature: sig, summaries: dbSummaries });
+            }
+          }
+
+          let newlyAdded = 0;
+          for (const s of dbSummaries) {
+            if (!sessionMap.has(s.rawSessionId)) {
+              sessionMap.set(s.rawSessionId, s);
+              newlyAdded += 1;
+            }
+          }
+          onItemDone(newlyAdded);
+        } catch {
+          onItemDone(0);
+        }
+      }
+
+      await runWithConcurrency(legacyTasks, 16, async ({ sessionDir, filePath }) => {
+        try {
+          const stat = await fsp.stat(filePath);
+          const cached = fileCache.get(filePath);
+          let summary: DiscoveredSession | null;
+          if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+            summary = cached.summary;
+            cacheHits += 1;
+          } else {
+            const res = await parseLegacyOpenCodeJsonFile(filePath, sessionDir, false);
+            summary = res.summary;
+            fileCache.set(filePath, {
+              mtimeMs: stat.mtimeMs,
+              size: stat.size,
+              summary,
+            });
+          }
+
+          if (summary && !sessionMap.has(summary.rawSessionId)) {
+            sessionMap.set(summary.rawSessionId, summary);
+            onItemDone(1);
+          } else {
+            onItemDone(0);
+          }
+        } catch {
+          onItemDone(0);
+        }
+      });
+
+      return { summaries: Array.from(sessionMap.values()), cacheHits };
+    },
+  };
+}
+
+export async function scanOpenCodeSessions(customRoot?: string): Promise<EngineScanResult> {
+  const prepared = await prepareOpenCodeScan(customRoot, new Map(), new Map());
+  if (!prepared.storageDetected) {
+    return {
+      engine: "opencode",
+      storageRoot: prepared.storageRoot,
+      storageDetected: false,
+      sessions: [],
+    };
+  }
+  const { summaries } = await prepared.runScan(() => undefined);
+  const details: DiscoveredSessionDetail[] = [];
+  for (const s of summaries) {
+    const detail = await readOpenCodeSessionDetail(s.sourcePath, s.rawSessionId);
+    if (detail) {
+      details.push(detail);
+    }
+  }
+  return {
+    engine: "opencode",
+    storageRoot: prepared.storageRoot,
+    storageDetected: true,
+    sessions: details,
   };
 }

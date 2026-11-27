@@ -21,6 +21,7 @@ import {
   MergeShareRequestSchema,
   OwnerWhisperRequestSchema,
   type CreateShareResponse,
+  type DiscoveryScanProgress,
   type GuestAuthResponse,
   type GuestBootstrapView,
   type GuestMessageResponse,
@@ -263,18 +264,142 @@ export function createCYFGateway(
     return c.json({ ok: true, version: GATEWAY_VERSION });
   });
 
-  // 2. Owner Discovery Endpoints
+  // 2. Owner Discovery Endpoints (with incremental cache & live SSE scan progress)
   app.get("/api/owner/engines", async (c) => {
+    const refresh = c.req.query("refresh") === "1";
+    if (options.discovery.scanOverview) {
+      const overview = await options.discovery.scanOverview({ refresh });
+      return c.json({
+        engines: overview.engines,
+        elapsedMs: overview.elapsedMs,
+        fromCache: overview.fromCache,
+      });
+    }
     const engines = await options.discovery.getEngineHealth();
     return c.json({ engines });
   });
 
   app.get("/api/owner/discovery", async (c) => {
+    const refresh = c.req.query("refresh") === "1";
+    if (options.discovery.scanOverview) {
+      const overview = await options.discovery.scanOverview({ refresh });
+      return c.json(overview);
+    }
     const [engines, sessions] = await Promise.all([
       options.discovery.getEngineHealth(),
       options.discovery.listSessions(),
     ]);
-    return c.json({ engines, sessions });
+    return c.json({ engines, sessions, elapsedMs: 0, fromCache: false });
+  });
+
+  app.get("/api/owner/discovery/stream", (c) => {
+    const refresh = c.req.query("refresh") === "1";
+    return streamSSE(c, async (stream) => {
+      let aborted = false;
+      stream.onAbort(() => {
+        aborted = true;
+      });
+
+      if (!options.discovery.scanOverview) {
+        const t0 = performance.now();
+        await stream.writeSSE({
+          event: "progress",
+          data: JSON.stringify({
+            phase: "scanning_sessions",
+            scannedItems: 0,
+            totalItems: 5,
+            discoveredSessions: 0,
+            percent: 20,
+            elapsedMs: 0,
+          } satisfies DiscoveryScanProgress),
+        });
+        const [engines, sessions] = await Promise.all([
+          options.discovery.getEngineHealth(),
+          options.discovery.listSessions(),
+        ]);
+        if (!aborted) {
+          await stream.writeSSE({
+            event: "complete",
+            data: JSON.stringify({
+              phase: "completed",
+              scannedItems: sessions.length,
+              totalItems: sessions.length,
+              discoveredSessions: sessions.length,
+              percent: 100,
+              elapsedMs: Math.round(performance.now() - t0),
+              fromCache: false,
+              engines,
+              sessions,
+            } satisfies DiscoveryScanProgress),
+          });
+        }
+        return;
+      }
+
+      const progressQueue: DiscoveryScanProgress[] = [];
+      let wake: (() => void) | null = null;
+      let finished = false;
+
+      const scanPromise = options.discovery
+        .scanOverview({
+          refresh,
+          onProgress: (prog) => {
+            if (aborted || prog.phase === "completed") {
+              return;
+            }
+            progressQueue.push(prog);
+            if (wake) {
+              const fn = wake;
+              wake = null;
+              fn();
+            }
+          },
+        })
+        .finally(() => {
+          finished = true;
+          if (wake) {
+            const fn = wake;
+            wake = null;
+            fn();
+          }
+        });
+
+      while (!finished && !aborted) {
+        while (progressQueue.length > 0 && !aborted) {
+          const next = progressQueue.shift();
+          if (next) {
+            await stream.writeSSE({
+              event: "progress",
+              data: JSON.stringify(next),
+            });
+          }
+        }
+        if (finished || aborted) {
+          break;
+        }
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+      }
+
+      const overview = await scanPromise;
+      if (!aborted) {
+        await stream.writeSSE({
+          event: "complete",
+          data: JSON.stringify({
+            phase: "completed",
+            scannedItems: overview.sessions.length,
+            totalItems: overview.sessions.length,
+            discoveredSessions: overview.sessions.length,
+            percent: 100,
+            elapsedMs: overview.elapsedMs,
+            fromCache: overview.fromCache,
+            engines: overview.engines,
+            sessions: overview.sessions,
+          } satisfies DiscoveryScanProgress),
+        });
+      }
+    });
   });
 
   app.get("/api/owner/sessions", async (c) => {

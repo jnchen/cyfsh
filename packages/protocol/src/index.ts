@@ -113,6 +113,19 @@ export interface DiscoveredSessionDetail extends DiscoveredSession {
   suggestedCapsule: string;
 }
 
+export interface DiscoveryScanProgress {
+  phase: "discovering_files" | "scanning_sessions" | "completed";
+  currentEngine?: AgentEngineId;
+  scannedItems: number;
+  totalItems: number;
+  discoveredSessions: number;
+  percent: number;
+  elapsedMs: number;
+  fromCache?: boolean;
+  engines?: EngineHealthStatus[];
+  sessions?: DiscoveredSession[];
+}
+
 /**
  * Dual-Layer Context Slicing & Permission Governance
  * Strictly decouples Guest UI View History (H_view) from Agent Runtime Injected Context (C_runtime).

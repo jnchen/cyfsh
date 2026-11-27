@@ -2,7 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AgentEngineIdSchema, type AgentEngineId } from "@cyfsh/protocol";
+import {
+  AGENT_ENGINE_CATALOG,
+  AgentEngineIdSchema,
+  type AgentEngineId,
+  type DiscoveryScanProgress,
+} from "@cyfsh/protocol";
 import {
   startCyfGatewayServer,
   type SessionDiscoveryPort,
@@ -12,7 +17,7 @@ import {
   resolveDiscoveryService,
 } from "./discovery-bridge.js";
 
-export const CLI_VERSION = "0.1.1";
+export const CLI_VERSION = "0.2.0";
 
 export { BuiltinFallbackDiscovery, resolveDiscoveryService };
 
@@ -71,12 +76,68 @@ function readFlagValue(args: readonly string[], flag: string): string | undefine
   return undefined;
 }
 
+function createTerminalProgressBar(): {
+  onProgress: (p: DiscoveryScanProgress) => void;
+  clear: () => void;
+} {
+  const isTty = Boolean(process.stderr.isTTY);
+  if (!isTty) {
+    return {
+      onProgress: () => undefined,
+      clear: () => undefined,
+    };
+  }
+
+  let hasPrinted = false;
+  return {
+    onProgress(p) {
+      const width = 20;
+      const clamped = Math.max(0, Math.min(100, p.percent));
+      const filled = Math.round((clamped / 100) * width);
+      const bar = `${"█".repeat(filled)}${"░".repeat(Math.max(0, width - filled))}`;
+      const engLabel = p.currentEngine
+        ? AGENT_ENGINE_CATALOG[p.currentEngine]?.displayName ?? p.currentEngine
+        : "Indexing";
+      const countText =
+        p.totalItems > 0 ? `${p.scannedItems}/${p.totalItems} items` : "preparing";
+      process.stderr.write(
+        `\r\x1b[K  [${bar}] ${String(clamped).padStart(3, " ")}% · ${engLabel} (${countText} · ${p.discoveredSessions} sessions · ${p.elapsedMs}ms)`,
+      );
+      hasPrinted = true;
+    },
+    clear() {
+      if (hasPrinted) {
+        process.stderr.write("\r\x1b[K");
+        hasPrinted = false;
+      }
+    },
+  };
+}
+
 export async function runDoctorCommand(
   discovery: SessionDiscoveryPort,
   io: CliIoStreams = defaultIo,
 ): Promise<number> {
-  const statuses = await discovery.getEngineHealth();
-  io.stdout(`CYF Engine Health Check (v${CLI_VERSION})`);
+  const useTtyBar = io === defaultIo;
+  const bar = useTtyBar ? createTerminalProgressBar() : null;
+  let elapsedNote = "";
+
+  let statuses;
+  try {
+    if (discovery.scanOverview) {
+      const overview = await discovery.scanOverview({
+        onProgress: bar ? (p) => bar.onProgress(p) : undefined,
+      });
+      statuses = overview.engines;
+      elapsedNote = ` (${overview.elapsedMs}ms${overview.fromCache ? ", cached" : ""})`;
+    } else {
+      statuses = await discovery.getEngineHealth();
+    }
+  } finally {
+    bar?.clear();
+  }
+
+  io.stdout(`CYF Engine Health Check (v${CLI_VERSION})${elapsedNote}`);
   io.stdout("-".repeat(94));
   io.stdout(
     `${padCell("ENGINE", 14)} ${padCell("DISPLAY NAME", 24)} ${padCell("CLI BINARY", 14)} ${padCell("STORAGE", 12)} ${padCell("SESSIONS", 10)} ROOT`,
@@ -112,12 +173,33 @@ export async function runListSessionsCommand(
     engineFilter = parsed.data;
   }
 
-  const sessions = await discovery.listSessions({
-    ...(engineFilter ? { engine: engineFilter } : {}),
-    ...(query ? { query } : {}),
-  });
+  const useTtyBar = io === defaultIo;
+  const bar = useTtyBar ? createTerminalProgressBar() : null;
+  const t0 = performance.now();
+  let sessions;
+  try {
+    if (discovery.scanOverview && !engineFilter && !query) {
+      const overview = await discovery.scanOverview({
+        onProgress: bar ? (p) => bar.onProgress(p) : undefined,
+      });
+      sessions = overview.sessions;
+    } else {
+      if (discovery.scanOverview && bar) {
+        await discovery.scanOverview({
+          onProgress: (p) => bar.onProgress(p),
+        });
+      }
+      sessions = await discovery.listSessions({
+        ...(engineFilter ? { engine: engineFilter } : {}),
+        ...(query ? { query } : {}),
+      });
+    }
+  } finally {
+    bar?.clear();
+  }
+  const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
 
-  io.stdout(`Discovered Local Coding Agent Sessions (${sessions.length})`);
+  io.stdout(`Discovered Local Coding Agent Sessions (${sessions.length} in ${elapsedMs}ms)`);
   io.stdout("-".repeat(100));
   io.stdout(
     `${padCell("SESSION ID", 26)} ${padCell("ENGINE", 13)} ${padCell("WORKSPACE", 18)} ${padCell("MSGS", 6)} TITLE`,

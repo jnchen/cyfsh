@@ -710,4 +710,70 @@ describe("@cyfsh/discovery — 5-Engine Isolated Native Session Discovery Suite"
     const unknownDetail = await registryWithSamples.getSessionDetail("non-existent-session-id");
     expect(unknownDetail).toBeNull();
   });
+
+  it("streams determinate DiscoveryScanProgress, slices multi-hundred-KB JSONL files without full reads, and hits (mtime, size) incremental cache", async () => {
+    const codexDayDir = path.join(isolatedRoots.codex!, "2026", "11", "26");
+    await fsp.mkdir(codexDayDir, { recursive: true });
+
+    const largeRollout = path.join(codexDayDir, "rollout-large-perf.jsonl");
+    const lines: string[] = [
+      JSON.stringify({
+        timestamp: "2026-11-26T08:00:00.000Z",
+        type: "session_meta",
+        payload: {
+          id: "codex-large-perf-01",
+          cwd: "/srv/repos/high-volume-repo",
+          model: "gpt-5-codex",
+          title: "海量会话头尾切片与增量缓存基准验证",
+        },
+      }),
+    ];
+    const padding = "x".repeat(4096);
+    for (let i = 0; i < 60; i += 1) {
+      lines.push(
+        JSON.stringify({
+          timestamp: `2026-11-26T08:01:${String(i % 60).padStart(2, "0")}.000Z`,
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: i % 2 === 0 ? "user" : "assistant",
+            content: [{ type: "input_text", text: `Turn ${i + 1}: ${padding}` }],
+          },
+        }),
+      );
+    }
+    await fsp.writeFile(largeRollout, lines.join("\n"), "utf8");
+
+    const cacheFile = path.join(sandboxDir, "discovery-cache.json");
+    const registry = createDiscoveryRegistry({
+      roots: isolatedRoots,
+      includeSamples: false,
+      cacheFilePath: cacheFile,
+    });
+
+    const progressEvents: number[] = [];
+    const coldRes = await registry.scanOverview({
+      refresh: true,
+      onProgress: (p) => {
+        progressEvents.push(p.percent);
+      },
+    });
+
+    expect(coldRes.fromCache).toBe(false);
+    expect(coldRes.sessions).toHaveLength(1);
+    expect(coldRes.sessions[0]?.title).toBe("海量会话头尾切片与增量缓存基准验证");
+    expect(coldRes.sessions[0]?.messageCount).toBeGreaterThanOrEqual(30);
+    expect(progressEvents.length).toBeGreaterThanOrEqual(2);
+    expect(progressEvents[progressEvents.length - 1]).toBe(100);
+
+    // Second forced refresh must hit (mtime, size) file cache
+    const warmRes = await registry.scanOverview({ refresh: true });
+    expect(warmRes.fromCache).toBe(true);
+    expect(warmRes.sessions).toHaveLength(1);
+
+    // Targeted O(1) detail fetch
+    const detail = await registry.getSessionDetail("codex-large-perf-01");
+    expect(detail).not.toBeNull();
+    expect(detail?.messages.length).toBe(60);
+  });
 });

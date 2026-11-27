@@ -1,22 +1,26 @@
-import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import type {
   DiscoveredMessage,
+  DiscoveredSession,
   DiscoveredSessionDetail,
   DiscoveredToolCallSummary,
 } from "@cyfsh/protocol";
 import {
   asNonEmptyString,
   decodeEncodedCwd,
+  type EnginePreparedScan,
   type EngineScanResult,
+  type FileSummaryCache,
   finalizeDiscoveredSession,
+  finalizeSessionSummary,
   isDirectory,
   isJsonRecord,
   type JsonRecord,
-  parseJsonlRecords,
   parseTimestampToIso,
-  safeStatDates,
+  readJsonlDetailBounded,
+  runWithConcurrency,
+  sampleJsonlFileSummary,
   summarizeThinking,
   summarizeToolCall,
   walkFiles,
@@ -33,7 +37,10 @@ export function resolveClaudeStorageRoot(customRoot?: string): string {
   return path.join(os.homedir(), ".claude", "projects");
 }
 
-function extractClaudeBlocks(content: unknown): {
+function extractClaudeBlocks(
+  content: unknown,
+  includeDetails: boolean,
+): {
   textParts: string[];
   thinkingParts: string[];
   toolCalls: DiscoveredToolCallSummary[];
@@ -66,13 +73,17 @@ function extractClaudeBlocks(content: unknown): {
         textParts.push(txt);
       }
     } else if (blockType === "thinking" || blockType === "redacted_thinking") {
-      const thought = asNonEmptyString(item.thinking) ?? asNonEmptyString(item.text);
-      if (thought) {
-        thinkingParts.push(thought);
+      if (includeDetails) {
+        const thought = asNonEmptyString(item.thinking) ?? asNonEmptyString(item.text);
+        if (thought) {
+          thinkingParts.push(thought);
+        }
       }
     } else if (blockType === "tool_use") {
       const name = asNonEmptyString(item.name) ?? "tool";
-      toolCalls.push(summarizeToolCall(name, item.input));
+      toolCalls.push(
+        includeDetails ? summarizeToolCall(name, item.input) : { name, summary: name },
+      );
     } else if (blockType === "tool_result") {
       toolResultCount += 1;
     }
@@ -83,12 +94,13 @@ function extractClaudeBlocks(content: unknown): {
   return { textParts, thinkingParts, toolCalls, hasOnlyToolResult };
 }
 
-function parseClaudeSessionRecords(
+function extractClaudeSessionCore(
   records: JsonRecord[],
   filePath: string,
   fallbackCreatedAt: string,
   fallbackUpdatedAt: string,
-): DiscoveredSessionDetail | null {
+  includeDetails: boolean,
+) {
   const fileSessionId = path.basename(filePath, ".jsonl");
   const parentDirName = path.basename(path.dirname(filePath));
 
@@ -152,16 +164,18 @@ function parseClaudeSessionRecords(
 
     const rawContent = nestedMsg ? nestedMsg.content : rec.content;
     const { textParts, thinkingParts, toolCalls, hasOnlyToolResult } =
-      extractClaudeBlocks(rawContent);
+      extractClaudeBlocks(rawContent, includeDetails);
 
     if (hasOnlyToolResult) {
       continue;
     }
 
-    const directThinking =
-      asNonEmptyString(rec.thinking) ?? asNonEmptyString(nestedMsg?.thinking);
-    if (directThinking) {
-      thinkingParts.push(directThinking);
+    if (includeDetails) {
+      const directThinking =
+        asNonEmptyString(rec.thinking) ?? asNonEmptyString(nestedMsg?.thinking);
+      if (directThinking) {
+        thinkingParts.push(directThinking);
+      }
     }
 
     let contentText = textParts.join("\n").trim();
@@ -181,7 +195,9 @@ function parseClaudeSessionRecords(
       asNonEmptyString(nestedMsg?.id) ??
       asNonEmptyString(rec.id) ??
       `${rawSessionId}-msg-${idx + 1}`;
-    const thinkingSummary = summarizeThinking(thinkingParts.join("\n"));
+    const thinkingSummary = includeDetails
+      ? summarizeThinking(thinkingParts.join("\n"))
+      : undefined;
 
     messages.push({
       id: msgId,
@@ -189,7 +205,7 @@ function parseClaudeSessionRecords(
       content: contentText,
       timestamp,
       ...(thinkingSummary ? { thinkingSummary } : {}),
-      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      ...(includeDetails && toolCalls.length > 0 ? { toolCalls } : {}),
     });
   }
 
@@ -199,8 +215,8 @@ function parseClaudeSessionRecords(
       ? decodeEncodedCwd(parentDirName)
       : "/unknown-workspace");
 
-  return finalizeDiscoveredSession({
-    engine: "claude-code",
+  return {
+    engine: "claude-code" as const,
     rawSessionId,
     explicitTitle,
     workspacePath,
@@ -210,10 +226,31 @@ function parseClaudeSessionRecords(
     fallbackUpdatedAt,
     gitBranch,
     model,
-  });
+  };
 }
 
-export async function scanClaudeSessions(customRoot?: string): Promise<EngineScanResult> {
+export async function readClaudeSessionDetail(
+  filePath: string,
+): Promise<DiscoveredSessionDetail | null> {
+  const bounded = await readJsonlDetailBounded(filePath);
+  if (!bounded || bounded.records.length === 0) {
+    return null;
+  }
+  return finalizeDiscoveredSession(
+    extractClaudeSessionCore(
+      bounded.records,
+      filePath,
+      bounded.createdAt,
+      bounded.updatedAt,
+      true,
+    ),
+  );
+}
+
+export async function prepareClaudeScan(
+  customRoot: string | undefined,
+  cache: FileSummaryCache,
+): Promise<EnginePreparedScan> {
   const storageRoot = resolveClaudeStorageRoot(customRoot);
   const nestedProjectsDir = path.join(storageRoot, "projects");
   const effectiveDir = (await isDirectory(nestedProjectsDir))
@@ -226,7 +263,8 @@ export async function scanClaudeSessions(customRoot?: string): Promise<EngineSca
       engine: "claude-code",
       storageRoot,
       storageDetected: false,
-      sessions: [],
+      totalItems: 0,
+      runScan: async () => ({ summaries: [], cacheHits: 0 }),
     };
   }
 
@@ -236,28 +274,62 @@ export async function scanClaudeSessions(customRoot?: string): Promise<EngineSca
     4,
   );
 
-  const sessions: DiscoveredSessionDetail[] = [];
-  for (const filePath of jsonlFiles) {
-    try {
-      const raw = await fsp.readFile(filePath, "utf8");
-      const records = parseJsonlRecords(raw);
-      if (records.length === 0) {
-        continue;
-      }
-      const { createdAt, updatedAt } = await safeStatDates(filePath);
-      const parsed = parseClaudeSessionRecords(records, filePath, createdAt, updatedAt);
-      if (parsed) {
-        sessions.push(parsed);
-      }
-    } catch {
-      // Skip unreadable session files gracefully
-    }
-  }
-
   return {
     engine: "claude-code",
     storageRoot,
     storageDetected: true,
-    sessions,
+    totalItems: jsonlFiles.length,
+    runScan: async (onItemDone) => {
+      const summaries: DiscoveredSession[] = [];
+      let cacheHits = 0;
+
+      await runWithConcurrency(jsonlFiles, 16, async (filePath) => {
+        const { summary, fromCache } = await sampleJsonlFileSummary({
+          filePath,
+          cache,
+          parseSummaryFromRecords: (records, fp, createdAt, updatedAt) =>
+            finalizeSessionSummary(
+              extractClaudeSessionCore(records, fp, createdAt, updatedAt, false),
+            ),
+        });
+        if (fromCache) {
+          cacheHits += 1;
+        }
+        if (summary) {
+          summaries.push(summary);
+          onItemDone(1);
+        } else {
+          onItemDone(0);
+        }
+      });
+
+      return { summaries, cacheHits };
+    },
+  };
+}
+
+export async function scanClaudeSessions(customRoot?: string): Promise<EngineScanResult> {
+  const prepared = await prepareClaudeScan(customRoot, new Map());
+  if (!prepared.storageDetected) {
+    return {
+      engine: "claude-code",
+      storageRoot: prepared.storageRoot,
+      storageDetected: false,
+      sessions: [],
+    };
+  }
+  const { summaries } = await prepared.runScan(() => undefined);
+  const details: DiscoveredSessionDetail[] = [];
+  for (const s of summaries) {
+    const detail = await readClaudeSessionDetail(s.sourcePath);
+    if (detail) {
+      details.push(detail);
+    }
+  }
+  return {
+    engine: "claude-code",
+    storageRoot: prepared.storageRoot,
+    storageDetected: true,
+    sessions: details,
   };
 }

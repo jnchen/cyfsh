@@ -1,25 +1,36 @@
+import * as fsp from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import {
   AGENT_ENGINE_CATALOG,
   type AgentEngineId,
   type DiscoveredSession,
   type DiscoveredSessionDetail,
+  type DiscoveryScanProgress,
   type EngineHealthStatus,
 } from "@cyfsh/protocol";
 import { getSampleSessionDetails } from "./samples.js";
 import { buildSanitizedCapsule, redactSecrets } from "./sanitizer.js";
-import { scanClaudeSessions } from "./scanners/claude.js";
-import { scanCodeBuddySessions } from "./scanners/codebuddy.js";
-import { scanCodexSessions } from "./scanners/codex.js";
+import { prepareClaudeScan, readClaudeSessionDetail } from "./scanners/claude.js";
+import { prepareCodeBuddyScan, readCodeBuddySessionDetail } from "./scanners/codebuddy.js";
+import { prepareCodexScan, readCodexSessionDetail } from "./scanners/codex.js";
 import {
+  type CachedFileSummaryEntry,
   decodeEncodedCwd,
   detectCliBinary,
-  type EngineScanResult,
+  type EnginePreparedScan,
+  type FileSummaryCache,
   toSessionSummary,
 } from "./scanners/common.js";
-import { scanDshSessions } from "./scanners/dsh.js";
-import { scanOpenCodeSessions } from "./scanners/opencode.js";
+import { prepareDshScan, readDshSessionDetail } from "./scanners/dsh.js";
+import {
+  prepareOpenCodeScan,
+  readOpenCodeSessionDetail,
+  type SqliteSummaryCache,
+  type SqliteSummaryCacheEntry,
+} from "./scanners/opencode.js";
 
-export const DISCOVERY_VERSION = "0.1.0";
+export const DISCOVERY_VERSION = "0.2.0";
 
 const ORDERED_ENGINES: readonly AgentEngineId[] = [
   "claude-code",
@@ -32,10 +43,24 @@ const ORDERED_ENGINES: readonly AgentEngineId[] = [
 export interface DiscoveryOptions {
   roots?: Partial<Record<AgentEngineId, string>>;
   includeSamples?: boolean;
+  cacheFilePath?: string | false;
+}
+
+export interface DiscoveryScanResult {
+  engines: EngineHealthStatus[];
+  sessions: DiscoveredSession[];
+  elapsedMs: number;
+  fromCache: boolean;
+}
+
+interface PersistedIndexPayload {
+  version: 1;
+  files: Array<[string, CachedFileSummaryEntry]>;
+  sqlite: Array<[string, SqliteSummaryCacheEntry]>;
 }
 
 function matchesSearchQuery(
-  session: DiscoveredSessionDetail,
+  session: DiscoveredSession,
   rawQuery: string | undefined,
 ): boolean {
   if (!rawQuery) {
@@ -57,9 +82,7 @@ function matchesSearchQuery(
   return haystacks.some((field) => field.toLowerCase().includes(needle));
 }
 
-function sortByUpdatedDesc(
-  items: DiscoveredSessionDetail[],
-): DiscoveredSessionDetail[] {
+function sortByUpdatedDesc<T extends DiscoveredSession>(items: readonly T[]): T[] {
   return [...items].sort((a, b) => {
     const timeDiff = Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
     if (!Number.isNaN(timeDiff) && timeDiff !== 0) {
@@ -72,83 +95,367 @@ function sortByUpdatedDesc(
 export class SessionDiscoveryRegistry {
   private readonly roots: Partial<Record<AgentEngineId, string>>;
   private readonly includeSamples: boolean;
+  private readonly diskCachePath: string | null;
+
+  private readonly fileCache: FileSummaryCache = new Map();
+  private readonly sqliteCache: SqliteSummaryCache = new Map();
+  private readonly sessionIndexById = new Map<string, DiscoveredSession>();
+
+  private diskCacheLoaded = false;
+  private cachedBinaryStatus = new Map<
+    AgentEngineId,
+    { binaryInstalled: boolean; binaryPath?: string }
+  >();
+  private lastOverview: { timestampMs: number; result: DiscoveryScanResult } | null = null;
+  private inFlightOverview: Promise<DiscoveryScanResult> | null = null;
+  private progressListeners = new Set<(p: DiscoveryScanProgress) => void>();
 
   constructor(options?: DiscoveryOptions) {
     this.roots = options?.roots ? { ...options.roots } : {};
     this.includeSamples = options?.includeSamples !== false;
+
+    const hasCustomRoots = Object.keys(this.roots).length > 0;
+    if (options?.cacheFilePath === false || hasCustomRoots) {
+      this.diskCachePath =
+        typeof options?.cacheFilePath === "string" ? options.cacheFilePath : null;
+    } else {
+      this.diskCachePath =
+        options?.cacheFilePath ?? path.join(os.homedir(), ".cyf", "discovery-index-v1.json");
+    }
   }
 
-  private async scanAllNative(
-    targetEngine?: AgentEngineId,
-  ): Promise<EngineScanResult[]> {
-    const enginesToScan = targetEngine ? [targetEngine] : ORDERED_ENGINES;
-    return Promise.all(
-      enginesToScan.map((engine) => this.scanSingleEngine(engine)),
-    );
+  private async ensureDiskCacheLoaded(): Promise<void> {
+    if (this.diskCacheLoaded) {
+      return;
+    }
+    this.diskCacheLoaded = true;
+    if (!this.diskCachePath) {
+      return;
+    }
+    try {
+      const raw = await fsp.readFile(this.diskCachePath, "utf8");
+      const parsed: unknown = JSON.parse(raw);
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        (parsed as { version?: unknown }).version === 1
+      ) {
+        const payload = parsed as PersistedIndexPayload;
+        if (Array.isArray(payload.files)) {
+          for (const [k, v] of payload.files) {
+            if (typeof k === "string" && v && typeof v.mtimeMs === "number") {
+              this.fileCache.set(k, v);
+            }
+          }
+        }
+        if (Array.isArray(payload.sqlite)) {
+          for (const [k, v] of payload.sqlite) {
+            if (typeof k === "string" && v && typeof v.signature === "string") {
+              this.sqliteCache.set(k, v);
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore missing or outdated cache file
+    }
   }
 
-  private async scanSingleEngine(engine: AgentEngineId): Promise<EngineScanResult> {
+  private async persistDiskCache(): Promise<void> {
+    if (!this.diskCachePath) {
+      return;
+    }
+    try {
+      await fsp.mkdir(path.dirname(this.diskCachePath), { recursive: true });
+      const payload: PersistedIndexPayload = {
+        version: 1,
+        files: Array.from(this.fileCache.entries()).slice(-5000),
+        sqlite: Array.from(this.sqliteCache.entries()).slice(-50),
+      };
+      const tmpPath = `${this.diskCachePath}.${process.pid}.tmp`;
+      await fsp.writeFile(tmpPath, JSON.stringify(payload), "utf8");
+      await fsp.rename(tmpPath, this.diskCachePath);
+    } catch {
+      // Best-effort cache write
+    }
+  }
+
+  private getBinaryInfo(engine: AgentEngineId): {
+    binaryInstalled: boolean;
+    binaryPath?: string;
+  } {
+    const existing = this.cachedBinaryStatus.get(engine);
+    if (existing) {
+      return existing;
+    }
+    const status = detectCliBinary(AGENT_ENGINE_CATALOG[engine].cliBinary);
+    this.cachedBinaryStatus.set(engine, status);
+    return status;
+  }
+
+  private async prepareSingleEngine(engine: AgentEngineId): Promise<EnginePreparedScan> {
     const customRoot = this.roots[engine];
     switch (engine) {
       case "claude-code":
-        return scanClaudeSessions(customRoot);
+        return prepareClaudeScan(customRoot, this.fileCache);
       case "codex":
-        return scanCodexSessions(customRoot);
+        return prepareCodexScan(customRoot, this.fileCache);
       case "opencode":
-        return scanOpenCodeSessions(customRoot);
+        return prepareOpenCodeScan(customRoot, this.fileCache, this.sqliteCache);
       case "dsh":
-        return scanDshSessions(customRoot);
+        return prepareDshScan(customRoot, this.fileCache, this.sqliteCache);
       case "codebuddy":
-        return scanCodeBuddySessions(customRoot);
+        return prepareCodeBuddyScan(customRoot, this.fileCache);
+    }
+  }
+
+  private indexSessions(sessions: readonly DiscoveredSession[]): void {
+    for (const s of sessions) {
+      this.sessionIndexById.set(s.id, s);
+      this.sessionIndexById.set(s.rawSessionId, s);
+    }
+  }
+
+  async scanOverview(options?: {
+    refresh?: boolean;
+    targetEngine?: AgentEngineId;
+    onProgress?: (progress: DiscoveryScanProgress) => void;
+  }): Promise<DiscoveryScanResult> {
+    const refresh = options?.refresh === true;
+    const targetEngine = options?.targetEngine;
+
+    if (options?.onProgress) {
+      this.progressListeners.add(options.onProgress);
+    }
+
+    const emitProgress = (p: DiscoveryScanProgress): void => {
+      for (const listener of this.progressListeners) {
+        try {
+          listener(p);
+        } catch {
+          // Ignore observer errors
+        }
+      }
+    };
+
+    try {
+      // Short-TTL snapshot reuse so parallel `/engines` + `/sessions` calls never double-scan
+      if (
+        !refresh &&
+        !targetEngine &&
+        this.lastOverview &&
+        Date.now() - this.lastOverview.timestampMs < 3500
+      ) {
+        const cached = { ...this.lastOverview.result, fromCache: true };
+        emitProgress({
+          phase: "completed",
+          scannedItems: cached.sessions.length,
+          totalItems: cached.sessions.length,
+          discoveredSessions: cached.sessions.length,
+          percent: 100,
+          elapsedMs: 0,
+          fromCache: true,
+          engines: cached.engines,
+          sessions: cached.sessions,
+        });
+        return cached;
+      }
+
+      if (!targetEngine && this.inFlightOverview) {
+        return await this.inFlightOverview;
+      }
+
+      const executeScan = async (): Promise<DiscoveryScanResult> => {
+        const startMs = performance.now();
+        await this.ensureDiskCacheLoaded();
+
+        if (refresh) {
+          this.cachedBinaryStatus.clear();
+        }
+
+        const enginesToScan = targetEngine ? [targetEngine] : ORDERED_ENGINES;
+
+        emitProgress({
+          phase: "discovering_files",
+          currentEngine: enginesToScan[0],
+          scannedItems: 0,
+          totalItems: 0,
+          discoveredSessions: 0,
+          percent: 3,
+          elapsedMs: Math.round(performance.now() - startMs),
+        });
+
+        // Pass 1: fast directory walk across engines in parallel (~40ms) to compute exact totalItems
+        const preparedList = await Promise.all(
+          enginesToScan.map((engine) => this.prepareSingleEngine(engine)),
+        );
+        const totalItems = preparedList.reduce((acc, p) => acc + p.totalItems, 0);
+
+        let scannedItems = 0;
+        let discoveredCount = 0;
+        let totalCacheHits = 0;
+        let lastEmitTime = 0;
+
+        emitProgress({
+          phase: "scanning_sessions",
+          currentEngine: enginesToScan[0],
+          scannedItems: 0,
+          totalItems,
+          discoveredSessions: 0,
+          percent: totalItems === 0 ? 95 : 5,
+          elapsedMs: Math.round(performance.now() - startMs),
+        });
+
+        const summariesByEngine = new Map<AgentEngineId, DiscoveredSession[]>();
+        const preparedByEngine = new Map<AgentEngineId, EnginePreparedScan>();
+
+        for (const prep of preparedList) {
+          preparedByEngine.set(prep.engine, prep);
+          if (!prep.storageDetected || prep.totalItems === 0) {
+            summariesByEngine.set(prep.engine, []);
+            continue;
+          }
+
+          emitProgress({
+            phase: "scanning_sessions",
+            currentEngine: prep.engine,
+            scannedItems,
+            totalItems,
+            discoveredSessions: discoveredCount,
+            percent:
+              totalItems > 0
+                ? Math.min(98, Math.max(5, Math.round((scannedItems / totalItems) * 100)))
+                : 90,
+            elapsedMs: Math.round(performance.now() - startMs),
+          });
+
+          const { summaries, cacheHits } = await prep.runScan((added) => {
+            scannedItems += 1;
+            discoveredCount += added;
+            const now = performance.now();
+            if (now - lastEmitTime >= 25 || scannedItems === totalItems) {
+              lastEmitTime = now;
+              emitProgress({
+                phase: "scanning_sessions",
+                currentEngine: prep.engine,
+                scannedItems,
+                totalItems,
+                discoveredSessions: discoveredCount,
+                percent:
+                  totalItems > 0
+                    ? Math.min(99, Math.max(5, Math.round((scannedItems / totalItems) * 100)))
+                    : 95,
+                elapsedMs: Math.round(now - startMs),
+              });
+            }
+          });
+
+          totalCacheHits += cacheHits;
+          summariesByEngine.set(prep.engine, summaries);
+          this.indexSessions(summaries);
+        }
+
+        const nativeSummaries = sortByUpdatedDesc(
+          Array.from(summariesByEngine.values()).flat(),
+        );
+
+        const sampleSessions = this.includeSamples
+          ? sortByUpdatedDesc(
+              getSampleSessionDetails()
+                .filter((s) => (targetEngine ? s.engine === targetEngine : true))
+                .map((s) => toSessionSummary(s)),
+            )
+          : [];
+
+        const allSessions = [...nativeSummaries, ...sampleSessions];
+
+        const enginesHealth: EngineHealthStatus[] = ORDERED_ENGINES.map((engine) => {
+          const descriptor = AGENT_ENGINE_CATALOG[engine];
+          const binaryStatus = this.getBinaryInfo(engine);
+          const prep = preparedByEngine.get(engine);
+          const engineNativeCount = summariesByEngine.get(engine)?.length ?? 0;
+
+          return {
+            engine,
+            displayName: descriptor.displayName,
+            binaryInstalled: binaryStatus.binaryInstalled,
+            ...(binaryStatus.binaryPath ? { binaryPath: binaryStatus.binaryPath } : {}),
+            storageDetected: prep?.storageDetected ?? false,
+            storageRoot: prep?.storageRoot ?? descriptor.defaultStorageHint,
+            discoveredSessionCount: engineNativeCount,
+          };
+        });
+
+        const elapsedMs = Math.max(1, Math.round(performance.now() - startMs));
+        const allFromCache = totalItems > 0 && totalCacheHits === totalItems;
+
+        if (!targetEngine) {
+          void this.persistDiskCache();
+        }
+
+        const finalResult: DiscoveryScanResult = {
+          engines: enginesHealth,
+          sessions: allSessions,
+          elapsedMs,
+          fromCache: allFromCache,
+        };
+
+        if (!targetEngine) {
+          this.lastOverview = { timestampMs: Date.now(), result: finalResult };
+        }
+
+        emitProgress({
+          phase: "completed",
+          scannedItems: totalItems,
+          totalItems,
+          discoveredSessions: allSessions.length,
+          percent: 100,
+          elapsedMs,
+          fromCache: allFromCache,
+          engines: enginesHealth,
+          sessions: allSessions,
+        });
+
+        return finalResult;
+      };
+
+      if (!targetEngine) {
+        this.inFlightOverview = executeScan();
+        try {
+          return await this.inFlightOverview;
+        } finally {
+          this.inFlightOverview = null;
+        }
+      }
+
+      return await executeScan();
+    } finally {
+      if (options?.onProgress) {
+        this.progressListeners.delete(options.onProgress);
+      }
     }
   }
 
   async getEngineHealth(): Promise<EngineHealthStatus[]> {
-    const scanResults = await this.scanAllNative();
-    const byEngine = new Map<AgentEngineId, EngineScanResult>();
-    for (const res of scanResults) {
-      byEngine.set(res.engine, res);
-    }
-
-    return ORDERED_ENGINES.map((engine) => {
-      const descriptor = AGENT_ENGINE_CATALOG[engine];
-      const binaryStatus = detectCliBinary(descriptor.cliBinary);
-      const scanRes = byEngine.get(engine);
-
-      return {
-        engine,
-        displayName: descriptor.displayName,
-        binaryInstalled: binaryStatus.binaryInstalled,
-        ...(binaryStatus.binaryPath ? { binaryPath: binaryStatus.binaryPath } : {}),
-        storageDetected: scanRes?.storageDetected ?? false,
-        storageRoot: scanRes?.storageRoot ?? descriptor.defaultStorageHint,
-        discoveredSessionCount: scanRes?.sessions.length ?? 0,
-      };
-    });
+    const res = await this.scanOverview();
+    return res.engines;
   }
 
   async listSessions(filter?: {
     engine?: AgentEngineId;
     query?: string;
+    refresh?: boolean;
   }): Promise<DiscoveredSession[]> {
-    const scanResults = await this.scanAllNative(filter?.engine);
-    const nativeSessions = sortByUpdatedDesc(
-      scanResults.flatMap((res) => res.sessions),
-    );
-
-    const sampleSessions = this.includeSamples
-      ? sortByUpdatedDesc(
-          getSampleSessionDetails().filter((s) =>
-            filter?.engine ? s.engine === filter.engine : true,
-          ),
-        )
-      : [];
-
-    const combined = [...nativeSessions, ...sampleSessions].filter((session) =>
-      matchesSearchQuery(session, filter?.query),
-    );
-
-    return combined.map((detail) => toSessionSummary(detail));
+    const res = await this.scanOverview({
+      refresh: filter?.refresh,
+      ...(filter?.engine ? { targetEngine: filter.engine } : {}),
+    });
+    return res.sessions.filter((session) => {
+      if (filter?.engine && session.engine !== filter.engine) {
+        return false;
+      }
+      return matchesSearchQuery(session, filter?.query);
+    });
   }
 
   async getSessionDetail(
@@ -157,16 +464,6 @@ export class SessionDiscoveryRegistry {
     const trimmedId = sessionId.trim();
     if (!trimmedId) {
       return null;
-    }
-
-    const scanResults = await this.scanAllNative();
-    for (const res of scanResults) {
-      const match = res.sessions.find(
-        (s) => s.id === trimmedId || s.rawSessionId === trimmedId,
-      );
-      if (match) {
-        return match;
-      }
     }
 
     if (this.includeSamples) {
@@ -178,7 +475,27 @@ export class SessionDiscoveryRegistry {
       }
     }
 
-    return null;
+    let indexed = this.sessionIndexById.get(trimmedId);
+    if (!indexed) {
+      await this.scanOverview();
+      indexed = this.sessionIndexById.get(trimmedId);
+    }
+    if (!indexed) {
+      return null;
+    }
+
+    switch (indexed.engine) {
+      case "claude-code":
+        return readClaudeSessionDetail(indexed.sourcePath);
+      case "codex":
+        return readCodexSessionDetail(indexed.sourcePath);
+      case "opencode":
+        return readOpenCodeSessionDetail(indexed.sourcePath, indexed.rawSessionId);
+      case "dsh":
+        return readDshSessionDetail(indexed.sourcePath, indexed.rawSessionId);
+      case "codebuddy":
+        return readCodeBuddySessionDetail(indexed.sourcePath);
+    }
   }
 }
 

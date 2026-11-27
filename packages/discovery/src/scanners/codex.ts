@@ -1,21 +1,25 @@
-import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import type {
   DiscoveredMessage,
+  DiscoveredSession,
   DiscoveredSessionDetail,
   DiscoveredToolCallSummary,
 } from "@cyfsh/protocol";
 import {
   asNonEmptyString,
+  type EnginePreparedScan,
   type EngineScanResult,
+  type FileSummaryCache,
   finalizeDiscoveredSession,
+  finalizeSessionSummary,
   isDirectory,
   isJsonRecord,
   type JsonRecord,
-  parseJsonlRecords,
   parseTimestampToIso,
-  safeStatDates,
+  readJsonlDetailBounded,
+  runWithConcurrency,
+  sampleJsonlFileSummary,
   summarizeThinking,
   summarizeToolCall,
   walkFiles,
@@ -87,12 +91,13 @@ function extractCodexReasoningText(payload: JsonRecord): string {
   return parts.join("\n").trim();
 }
 
-function parseCodexSessionRecords(
+function extractCodexSessionCore(
   records: JsonRecord[],
   filePath: string,
   fallbackCreatedAt: string,
   fallbackUpdatedAt: string,
-): DiscoveredSessionDetail | null {
+  includeDetails: boolean,
+) {
   let rawSessionId = path.basename(filePath, ".jsonl");
   let workspacePath = "";
   let gitBranch: string | undefined;
@@ -113,7 +118,6 @@ function parseCodexSessionRecords(
     if (!trimmed) {
       return;
     }
-    // Skip system/environment boilerplate wrappers injected by Codex CLI
     if (
       role === "user" &&
       trimmed.startsWith("<environment_context>") &&
@@ -124,7 +128,7 @@ function parseCodexSessionRecords(
 
     const lastMsg = messages[messages.length - 1];
     if (lastMsg && lastMsg.role === role && lastMsg.content === trimmed) {
-      if (role === "assistant") {
+      if (includeDetails && role === "assistant") {
         if (pendingThinking.length > 0 && !lastMsg.thinkingSummary) {
           const ts = summarizeThinking(pendingThinking.join("\n"));
           if (ts) {
@@ -141,11 +145,11 @@ function parseCodexSessionRecords(
     }
 
     const thinkingSummary =
-      role === "assistant" && pendingThinking.length > 0
+      includeDetails && role === "assistant" && pendingThinking.length > 0
         ? summarizeThinking(pendingThinking.join("\n"))
         : undefined;
     const attachedTools =
-      role === "assistant" && pendingToolCalls.length > 0
+      includeDetails && role === "assistant" && pendingToolCalls.length > 0
         ? [...pendingToolCalls]
         : undefined;
 
@@ -221,7 +225,7 @@ function parseCodexSessionRecords(
           const msgId = asNonEmptyString(payload.id) ?? `${rawSessionId}-item-${idx + 1}`;
           appendMessageDeduplicated(rawRole, content, lineTimestamp, msgId);
         }
-      } else if (itemType === "reasoning") {
+      } else if (includeDetails && itemType === "reasoning") {
         const thought = extractCodexReasoningText(payload);
         if (thought) {
           pendingThinking.push(thought);
@@ -234,11 +238,15 @@ function parseCodexSessionRecords(
         const fnName =
           asNonEmptyString(payload.name) ??
           (itemType === "local_shell_call" ? "local_shell" : "function_call");
-        const fnArgs =
-          payload.arguments ??
-          payload.input ??
-          (isJsonRecord(payload.action) ? payload.action : undefined);
-        pendingToolCalls.push(summarizeToolCall(fnName, fnArgs));
+        if (includeDetails) {
+          const fnArgs =
+            payload.arguments ??
+            payload.input ??
+            (isJsonRecord(payload.action) ? payload.action : undefined);
+          pendingToolCalls.push(summarizeToolCall(fnName, fnArgs));
+        } else {
+          pendingToolCalls.push({ name: fnName, summary: fnName });
+        }
       }
       continue;
     }
@@ -256,7 +264,10 @@ function parseCodexSessionRecords(
           lineTimestamp,
           `${rawSessionId}-ev-${idx + 1}`,
         );
-      } else if (evType === "agent_reasoning" || evType === "agent_reasoning_raw_content") {
+      } else if (
+        includeDetails &&
+        (evType === "agent_reasoning" || evType === "agent_reasoning_raw_content")
+      ) {
         const thought = extractCodexReasoningText(payload);
         if (thought) {
           pendingThinking.push(thought);
@@ -265,7 +276,6 @@ function parseCodexSessionRecords(
       continue;
     }
 
-    // Direct / flat Codex CLI format fallback (early versions)
     if (!topType && idx === 0 && asNonEmptyString(rec.id)) {
       rawSessionId = asNonEmptyString(rec.id) ?? rawSessionId;
       const rootCwd = asNonEmptyString(rec.cwd);
@@ -294,8 +304,12 @@ function parseCodexSessionRecords(
       }
     } else if (topType === "function_call") {
       const fnName = asNonEmptyString(rec.name) ?? "function_call";
-      pendingToolCalls.push(summarizeToolCall(fnName, rec.arguments));
-    } else if (topType === "reasoning") {
+      pendingToolCalls.push(
+        includeDetails
+          ? summarizeToolCall(fnName, rec.arguments)
+          : { name: fnName, summary: fnName },
+      );
+    } else if (includeDetails && topType === "reasoning") {
       const thought = extractCodexReasoningText(rec);
       if (thought) {
         pendingThinking.push(thought);
@@ -303,26 +317,29 @@ function parseCodexSessionRecords(
     }
   }
 
-  // Flush trailing tool calls if session ended mid-tool-turn
   if (pendingToolCalls.length > 0) {
     const lastMsg = messages[messages.length - 1];
     if (lastMsg && lastMsg.role === "assistant") {
-      lastMsg.toolCalls = [...(lastMsg.toolCalls ?? []), ...pendingToolCalls];
+      if (includeDetails) {
+        lastMsg.toolCalls = [...(lastMsg.toolCalls ?? []), ...pendingToolCalls];
+      }
     } else {
-      const thinkingSummary = summarizeThinking(pendingThinking.join("\n"));
+      const thinkingSummary = includeDetails
+        ? summarizeThinking(pendingThinking.join("\n"))
+        : undefined;
       messages.push({
         id: `${rawSessionId}-trailing-tools`,
         role: "assistant",
         content: `[调用工具: ${pendingToolCalls.map((t) => t.name).join(", ")}]`,
         timestamp: fallbackUpdatedAt,
         ...(thinkingSummary ? { thinkingSummary } : {}),
-        toolCalls: pendingToolCalls,
+        ...(includeDetails ? { toolCalls: pendingToolCalls } : {}),
       });
     }
   }
 
-  return finalizeDiscoveredSession({
-    engine: "codex",
+  return {
+    engine: "codex" as const,
     rawSessionId,
     explicitTitle,
     workspacePath: workspacePath || "/unknown-workspace",
@@ -332,10 +349,31 @@ function parseCodexSessionRecords(
     fallbackUpdatedAt,
     gitBranch,
     model,
-  });
+  };
 }
 
-export async function scanCodexSessions(customRoot?: string): Promise<EngineScanResult> {
+export async function readCodexSessionDetail(
+  filePath: string,
+): Promise<DiscoveredSessionDetail | null> {
+  const bounded = await readJsonlDetailBounded(filePath);
+  if (!bounded || bounded.records.length === 0) {
+    return null;
+  }
+  return finalizeDiscoveredSession(
+    extractCodexSessionCore(
+      bounded.records,
+      filePath,
+      bounded.createdAt,
+      bounded.updatedAt,
+      true,
+    ),
+  );
+}
+
+export async function prepareCodexScan(
+  customRoot: string | undefined,
+  cache: FileSummaryCache,
+): Promise<EnginePreparedScan> {
   const storageRoot = resolveCodexStorageRoot(customRoot);
   const nestedSessionsDir = path.join(storageRoot, "sessions");
   const effectiveDir = (await isDirectory(nestedSessionsDir))
@@ -348,7 +386,8 @@ export async function scanCodexSessions(customRoot?: string): Promise<EngineScan
       engine: "codex",
       storageRoot,
       storageDetected: false,
-      sessions: [],
+      totalItems: 0,
+      runScan: async () => ({ summaries: [], cacheHits: 0 }),
     };
   }
 
@@ -358,28 +397,62 @@ export async function scanCodexSessions(customRoot?: string): Promise<EngineScan
     6,
   );
 
-  const sessions: DiscoveredSessionDetail[] = [];
-  for (const filePath of jsonlFiles) {
-    try {
-      const raw = await fsp.readFile(filePath, "utf8");
-      const records = parseJsonlRecords(raw);
-      if (records.length === 0) {
-        continue;
-      }
-      const { createdAt, updatedAt } = await safeStatDates(filePath);
-      const parsed = parseCodexSessionRecords(records, filePath, createdAt, updatedAt);
-      if (parsed) {
-        sessions.push(parsed);
-      }
-    } catch {
-      // Skip unreadable rollout files gracefully
-    }
-  }
-
   return {
     engine: "codex",
     storageRoot,
     storageDetected: true,
-    sessions,
+    totalItems: jsonlFiles.length,
+    runScan: async (onItemDone) => {
+      const summaries: DiscoveredSession[] = [];
+      let cacheHits = 0;
+
+      await runWithConcurrency(jsonlFiles, 16, async (filePath) => {
+        const { summary, fromCache } = await sampleJsonlFileSummary({
+          filePath,
+          cache,
+          parseSummaryFromRecords: (records, fp, createdAt, updatedAt) =>
+            finalizeSessionSummary(
+              extractCodexSessionCore(records, fp, createdAt, updatedAt, false),
+            ),
+        });
+        if (fromCache) {
+          cacheHits += 1;
+        }
+        if (summary) {
+          summaries.push(summary);
+          onItemDone(1);
+        } else {
+          onItemDone(0);
+        }
+      });
+
+      return { summaries, cacheHits };
+    },
+  };
+}
+
+export async function scanCodexSessions(customRoot?: string): Promise<EngineScanResult> {
+  const prepared = await prepareCodexScan(customRoot, new Map());
+  if (!prepared.storageDetected) {
+    return {
+      engine: "codex",
+      storageRoot: prepared.storageRoot,
+      storageDetected: false,
+      sessions: [],
+    };
+  }
+  const { summaries } = await prepared.runScan(() => undefined);
+  const details: DiscoveredSessionDetail[] = [];
+  for (const s of summaries) {
+    const detail = await readCodexSessionDetail(s.sourcePath);
+    if (detail) {
+      details.push(detail);
+    }
+  }
+  return {
+    engine: "codex",
+    storageRoot: prepared.storageRoot,
+    storageDetected: true,
+    sessions: details,
   };
 }

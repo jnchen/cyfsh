@@ -4,6 +4,7 @@ import type {
   CreateShareResponse,
   DiscoveredSession,
   DiscoveredSessionDetail,
+  DiscoveryScanProgress,
   EngineHealthStatus,
   GuestAuthRequest,
   GuestAuthResponse,
@@ -105,6 +106,86 @@ export interface DiscoveryOverviewResult {
   engines: EngineHealthStatus[];
   sessions: DiscoveredSession[];
   offlineFallback: boolean;
+  elapsedMs?: number;
+  fromCache?: boolean;
+}
+
+export async function streamDiscoveryOverview(
+  rescan = false,
+  onProgress?: (progress: DiscoveryScanProgress) => void,
+): Promise<DiscoveryOverviewResult> {
+  const query = rescan ? "?refresh=1" : "";
+  try {
+    const res = await fetch(`/api/owner/discovery/stream${query}`, {
+      headers: { Accept: "text/event-stream" },
+    });
+
+    const contentType = res.headers.get("content-type") ?? "";
+    if (!res.ok || !contentType.includes("text/event-stream") || !res.body) {
+      return await fetchDiscoveryOverview(rescan);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let completedPayload: DiscoveryScanProgress | null = null;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+
+      let boundaryIdx = buffer.indexOf("\n\n");
+      while (boundaryIdx >= 0) {
+        const rawBlock = buffer.slice(0, boundaryIdx);
+        buffer = buffer.slice(boundaryIdx + 2);
+
+        let eventType = "message";
+        const dataLines: string[] = [];
+        for (const line of rawBlock.split(/\r?\n/)) {
+          if (line.startsWith("event:")) {
+            eventType = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+
+        if (dataLines.length > 0) {
+          try {
+            const parsed = JSON.parse(dataLines.join("\n")) as DiscoveryScanProgress;
+            onProgress?.(parsed);
+            if (eventType === "complete" || parsed.phase === "completed") {
+              completedPayload = parsed;
+            }
+          } catch {
+            // Ignore malformed SSE frame
+          }
+        }
+
+        boundaryIdx = buffer.indexOf("\n\n");
+      }
+    }
+
+    if (completedPayload && Array.isArray(completedPayload.sessions)) {
+      const sessions = completedPayload.sessions;
+      const rawEngines = Array.isArray(completedPayload.engines)
+        ? completedPayload.engines
+        : [];
+      return {
+        engines: normalizeEngineHealthList(rawEngines, sessions),
+        sessions,
+        offlineFallback: false,
+        elapsedMs: completedPayload.elapsedMs,
+        fromCache: Boolean(completedPayload.fromCache),
+      };
+    }
+
+    return await fetchDiscoveryOverview(rescan);
+  } catch {
+    return await fetchDiscoveryOverview(rescan);
+  }
 }
 
 export async function fetchDiscoveryOverview(rescan = false): Promise<DiscoveryOverviewResult> {
@@ -112,6 +193,9 @@ export async function fetchDiscoveryOverview(rescan = false): Promise<DiscoveryO
     const query = rescan ? "?refresh=1" : "";
     let sessions: DiscoveredSession[] = [];
     let engines: EngineHealthStatus[] = [];
+
+    let elapsedMs: number | undefined;
+    let fromCache: boolean | undefined;
 
     try {
       const discoveryRaw = await requestJson<unknown>(`/api/owner/discovery${query}`);
@@ -121,6 +205,12 @@ export async function fetchDiscoveryOverview(rescan = false): Promise<DiscoveryO
         }
         if (Array.isArray(discoveryRaw.engines)) {
           engines = discoveryRaw.engines as EngineHealthStatus[];
+        }
+        if (typeof discoveryRaw.elapsedMs === "number") {
+          elapsedMs = discoveryRaw.elapsedMs;
+        }
+        if (typeof discoveryRaw.fromCache === "boolean") {
+          fromCache = discoveryRaw.fromCache;
         }
       }
     } catch (discErr) {
@@ -155,6 +245,8 @@ export async function fetchDiscoveryOverview(rescan = false): Promise<DiscoveryO
       engines: normalizeEngineHealthList(engines, sessions),
       sessions,
       offlineFallback: false,
+      ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+      ...(fromCache !== undefined ? { fromCache } : {}),
     };
   } catch (err) {
     if (err instanceof GatewayUnreachableError) {

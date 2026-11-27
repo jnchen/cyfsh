@@ -1,6 +1,6 @@
 {
   "name": "@cyfsh/discovery",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Zero-wrapper local native session discovery across Claude Code, Codex, OpenCode, Dsh, and CodeBuddy for CYF (cyf.sh).",
   "homepage": "https://cyf.sh",
   "repository": {

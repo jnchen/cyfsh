@@ -1,22 +1,26 @@
-import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import type {
   DiscoveredMessage,
+  DiscoveredSession,
   DiscoveredSessionDetail,
   DiscoveredToolCallSummary,
 } from "@cyfsh/protocol";
 import {
   asNonEmptyString,
   decodeEncodedCwd,
+  type EnginePreparedScan,
   type EngineScanResult,
+  type FileSummaryCache,
   finalizeDiscoveredSession,
+  finalizeSessionSummary,
   isDirectory,
   isJsonRecord,
   type JsonRecord,
-  parseJsonlRecords,
   parseTimestampToIso,
-  safeStatDates,
+  readJsonlDetailBounded,
+  runWithConcurrency,
+  sampleJsonlFileSummary,
   summarizeThinking,
   summarizeToolCall,
   walkFiles,
@@ -36,6 +40,7 @@ export function resolveCodeBuddyStorageRoot(customRoot?: string): string {
 function extractCodeBuddyContent(
   rawContent: unknown,
   container: JsonRecord,
+  includeDetails: boolean,
 ): {
   text: string;
   thinking: string;
@@ -46,11 +51,13 @@ function extractCodeBuddyContent(
   const thinkingParts: string[] = [];
   const toolCalls: DiscoveredToolCallSummary[] = [];
 
-  const directThinking =
-    asNonEmptyString(container.reasoning_content) ??
-    asNonEmptyString(container.thinking);
-  if (directThinking) {
-    thinkingParts.push(directThinking);
+  if (includeDetails) {
+    const directThinking =
+      asNonEmptyString(container.reasoning_content) ??
+      asNonEmptyString(container.thinking);
+    if (directThinking) {
+      thinkingParts.push(directThinking);
+    }
   }
 
   let toolResultCount = 0;
@@ -71,13 +78,19 @@ function extractCodeBuddyContent(
           textParts.push(txt);
         }
       } else if (bType === "thinking" || bType === "reasoning") {
-        const th = asNonEmptyString(block.thinking) ?? asNonEmptyString(block.text);
-        if (th) {
-          thinkingParts.push(th);
+        if (includeDetails) {
+          const th = asNonEmptyString(block.thinking) ?? asNonEmptyString(block.text);
+          if (th) {
+            thinkingParts.push(th);
+          }
         }
       } else if (bType === "tool_use" || bType === "tool_call") {
         const name = asNonEmptyString(block.name) ?? "tool";
-        toolCalls.push(summarizeToolCall(name, block.input ?? block.arguments));
+        toolCalls.push(
+          includeDetails
+            ? summarizeToolCall(name, block.input ?? block.arguments)
+            : { name, summary: name },
+        );
       } else if (bType === "tool_result") {
         toolResultCount += 1;
       }
@@ -94,10 +107,18 @@ function extractCodeBuddyContent(
       }
       if (isJsonRecord(item.function)) {
         const fnName = asNonEmptyString(item.function.name) ?? "tool";
-        toolCalls.push(summarizeToolCall(fnName, item.function.arguments));
+        toolCalls.push(
+          includeDetails
+            ? summarizeToolCall(fnName, item.function.arguments)
+            : { name: fnName, summary: fnName },
+        );
       } else {
         const name = asNonEmptyString(item.name) ?? "tool";
-        toolCalls.push(summarizeToolCall(name, item.input ?? item.arguments ?? item.args));
+        toolCalls.push(
+          includeDetails
+            ? summarizeToolCall(name, item.input ?? item.arguments ?? item.args)
+            : { name, summary: name },
+        );
       }
     }
   }
@@ -113,12 +134,13 @@ function extractCodeBuddyContent(
   };
 }
 
-function parseCodeBuddySessionRecords(
+function extractCodeBuddySessionCore(
   records: JsonRecord[],
   filePath: string,
   fallbackCreatedAt: string,
   fallbackUpdatedAt: string,
-): DiscoveredSessionDetail | null {
+  includeDetails: boolean,
+) {
   const fileSessionId = path.basename(filePath, ".jsonl");
   const parentDirName = path.basename(path.dirname(filePath));
 
@@ -196,7 +218,7 @@ function parseCodeBuddySessionRecords(
     }
 
     const { text, thinking, toolCalls, isOnlyToolResult } =
-      extractCodeBuddyContent(container.content ?? rec.content, container);
+      extractCodeBuddyContent(container.content ?? rec.content, container, includeDetails);
 
     if (isOnlyToolResult) {
       continue;
@@ -214,7 +236,7 @@ function parseCodeBuddySessionRecords(
       rec.timestamp ?? rec.createdAt ?? container.timestamp,
       fallbackUpdatedAt,
     );
-    const thinkingSummary = summarizeThinking(thinking);
+    const thinkingSummary = includeDetails ? summarizeThinking(thinking) : undefined;
     const msgId =
       asNonEmptyString(rec.uuid) ??
       asNonEmptyString(container.id) ??
@@ -227,7 +249,7 @@ function parseCodeBuddySessionRecords(
       content: finalContent,
       timestamp,
       ...(thinkingSummary ? { thinkingSummary } : {}),
-      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      ...(includeDetails && toolCalls.length > 0 ? { toolCalls } : {}),
     });
   }
 
@@ -237,8 +259,8 @@ function parseCodeBuddySessionRecords(
       ? decodeEncodedCwd(parentDirName)
       : "/unknown-workspace");
 
-  return finalizeDiscoveredSession({
-    engine: "codebuddy",
+  return {
+    engine: "codebuddy" as const,
     rawSessionId,
     explicitTitle,
     workspacePath,
@@ -248,12 +270,31 @@ function parseCodeBuddySessionRecords(
     fallbackUpdatedAt,
     gitBranch,
     model,
-  });
+  };
 }
 
-export async function scanCodeBuddySessions(
-  customRoot?: string,
-): Promise<EngineScanResult> {
+export async function readCodeBuddySessionDetail(
+  filePath: string,
+): Promise<DiscoveredSessionDetail | null> {
+  const bounded = await readJsonlDetailBounded(filePath);
+  if (!bounded || bounded.records.length === 0) {
+    return null;
+  }
+  return finalizeDiscoveredSession(
+    extractCodeBuddySessionCore(
+      bounded.records,
+      filePath,
+      bounded.createdAt,
+      bounded.updatedAt,
+      true,
+    ),
+  );
+}
+
+export async function prepareCodeBuddyScan(
+  customRoot: string | undefined,
+  cache: FileSummaryCache,
+): Promise<EnginePreparedScan> {
   const storageRoot = resolveCodeBuddyStorageRoot(customRoot);
   const nestedProjectsDir = path.join(storageRoot, "projects");
   const effectiveDir = (await isDirectory(nestedProjectsDir))
@@ -266,7 +307,8 @@ export async function scanCodeBuddySessions(
       engine: "codebuddy",
       storageRoot,
       storageDetected: false,
-      sessions: [],
+      totalItems: 0,
+      runScan: async () => ({ summaries: [], cacheHits: 0 }),
     };
   }
 
@@ -276,33 +318,64 @@ export async function scanCodeBuddySessions(
     4,
   );
 
-  const sessions: DiscoveredSessionDetail[] = [];
-  for (const filePath of jsonlFiles) {
-    try {
-      const raw = await fsp.readFile(filePath, "utf8");
-      const records = parseJsonlRecords(raw);
-      if (records.length === 0) {
-        continue;
-      }
-      const { createdAt, updatedAt } = await safeStatDates(filePath);
-      const parsed = parseCodeBuddySessionRecords(
-        records,
-        filePath,
-        createdAt,
-        updatedAt,
-      );
-      if (parsed) {
-        sessions.push(parsed);
-      }
-    } catch {
-      // Skip unreadable CodeBuddy session files gracefully
-    }
-  }
-
   return {
     engine: "codebuddy",
     storageRoot,
     storageDetected: true,
-    sessions,
+    totalItems: jsonlFiles.length,
+    runScan: async (onItemDone) => {
+      const summaries: DiscoveredSession[] = [];
+      let cacheHits = 0;
+
+      await runWithConcurrency(jsonlFiles, 16, async (filePath) => {
+        const { summary, fromCache } = await sampleJsonlFileSummary({
+          filePath,
+          cache,
+          parseSummaryFromRecords: (records, fp, createdAt, updatedAt) =>
+            finalizeSessionSummary(
+              extractCodeBuddySessionCore(records, fp, createdAt, updatedAt, false),
+            ),
+        });
+        if (fromCache) {
+          cacheHits += 1;
+        }
+        if (summary) {
+          summaries.push(summary);
+          onItemDone(1);
+        } else {
+          onItemDone(0);
+        }
+      });
+
+      return { summaries, cacheHits };
+    },
+  };
+}
+
+export async function scanCodeBuddySessions(
+  customRoot?: string,
+): Promise<EngineScanResult> {
+  const prepared = await prepareCodeBuddyScan(customRoot, new Map());
+  if (!prepared.storageDetected) {
+    return {
+      engine: "codebuddy",
+      storageRoot: prepared.storageRoot,
+      storageDetected: false,
+      sessions: [],
+    };
+  }
+  const { summaries } = await prepared.runScan(() => undefined);
+  const details: DiscoveredSessionDetail[] = [];
+  for (const s of summaries) {
+    const detail = await readCodeBuddySessionDetail(s.sourcePath);
+    if (detail) {
+      details.push(detail);
+    }
+  }
+  return {
+    engine: "codebuddy",
+    storageRoot: prepared.storageRoot,
+    storageDetected: true,
+    sessions: details,
   };
 }

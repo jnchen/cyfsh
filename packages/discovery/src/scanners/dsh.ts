@@ -5,25 +5,37 @@ import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { decompress } from "fzstd";
 import type {
   DiscoveredMessage,
+  DiscoveredSession,
   DiscoveredSessionDetail,
   DiscoveredToolCallSummary,
 } from "@cyfsh/protocol";
 import {
   asNonEmptyString,
+  type EnginePreparedScan,
   type EngineScanResult,
+  type FileSummaryCache,
   finalizeDiscoveredSession,
+  finalizeSessionSummary,
   isDirectory,
   isJsonRecord,
   isRegularFile,
   type JsonRecord,
   parseJsonlRecords,
   parseTimestampToIso,
+  readJsonlDetailBounded,
+  runWithConcurrency,
   safeStatDates,
+  sampleJsonlFileSummary,
   summarizeThinking,
   summarizeToolCall,
+  toSessionSummary,
   walkFiles,
 } from "./common.js";
-import { withReadOnlySqlite } from "./opencode.js";
+import {
+  computeSqliteSignature,
+  type SqliteSummaryCache,
+  withReadOnlySqlite,
+} from "./opencode.js";
 
 type SqlRow = Record<string, SQLOutputValue>;
 
@@ -57,7 +69,10 @@ function stripDshSessionExtensions(fileName: string): string {
   return fileName;
 }
 
-function extractDshToolCalls(rec: JsonRecord): DiscoveredToolCallSummary[] {
+function extractDshToolCalls(
+  rec: JsonRecord,
+  includeDetails: boolean,
+): DiscoveredToolCallSummary[] {
   const calls: DiscoveredToolCallSummary[] = [];
   const rawList =
     (Array.isArray(rec.tool_calls) ? rec.tool_calls : undefined) ??
@@ -70,12 +85,18 @@ function extractDshToolCalls(rec: JsonRecord): DiscoveredToolCallSummary[] {
       }
       if (isJsonRecord(item.function)) {
         const fnName = asNonEmptyString(item.function.name) ?? "tool";
-        calls.push(summarizeToolCall(fnName, item.function.arguments));
+        calls.push(
+          includeDetails
+            ? summarizeToolCall(fnName, item.function.arguments)
+            : { name: fnName, summary: fnName },
+        );
       } else {
         const name =
           asNonEmptyString(item.name) ?? asNonEmptyString(item.tool) ?? "tool";
         calls.push(
-          summarizeToolCall(name, item.input ?? item.arguments ?? item.args ?? item.summary),
+          includeDetails
+            ? summarizeToolCall(name, item.input ?? item.arguments ?? item.args ?? item.summary)
+            : { name, summary: name },
         );
       }
     }
@@ -85,7 +106,9 @@ function extractDshToolCalls(rec: JsonRecord): DiscoveredToolCallSummary[] {
     for (const block of rec.content) {
       if (isJsonRecord(block) && asNonEmptyString(block.type) === "tool_use") {
         const name = asNonEmptyString(block.name) ?? "tool";
-        calls.push(summarizeToolCall(name, block.input));
+        calls.push(
+          includeDetails ? summarizeToolCall(name, block.input) : { name, summary: name },
+        );
       }
     }
   }
@@ -93,19 +116,24 @@ function extractDshToolCalls(rec: JsonRecord): DiscoveredToolCallSummary[] {
   return calls;
 }
 
-function extractDshTextAndThinking(rec: JsonRecord): {
+function extractDshTextAndThinking(
+  rec: JsonRecord,
+  includeDetails: boolean,
+): {
   text: string;
   thinking: string;
 } {
   const textParts: string[] = [];
   const thinkingParts: string[] = [];
 
-  const directReasoning =
-    asNonEmptyString(rec.reasoning_content) ??
-    asNonEmptyString(rec.reasoningContent) ??
-    asNonEmptyString(rec.thinking);
-  if (directReasoning) {
-    thinkingParts.push(directReasoning);
+  if (includeDetails) {
+    const directReasoning =
+      asNonEmptyString(rec.reasoning_content) ??
+      asNonEmptyString(rec.reasoningContent) ??
+      asNonEmptyString(rec.thinking);
+    if (directReasoning) {
+      thinkingParts.push(directReasoning);
+    }
   }
 
   if (typeof rec.content === "string" && rec.content.trim().length > 0) {
@@ -121,7 +149,7 @@ function extractDshTextAndThinking(rec: JsonRecord): {
         if (t) {
           textParts.push(t);
         }
-      } else if (bType === "thinking" || bType === "reasoning") {
+      } else if (includeDetails && (bType === "thinking" || bType === "reasoning")) {
         const th = asNonEmptyString(block.thinking) ?? asNonEmptyString(block.text);
         if (th) {
           thinkingParts.push(th);
@@ -141,12 +169,13 @@ function extractDshTextAndThinking(rec: JsonRecord): {
   };
 }
 
-function parseDshEventRecords(
+function extractDshSessionCore(
   records: JsonRecord[],
   filePath: string,
   fallbackCreatedAt: string,
   fallbackUpdatedAt: string,
-): DiscoveredSessionDetail | null {
+  includeDetails: boolean,
+) {
   let rawSessionId = stripDshSessionExtensions(path.basename(filePath));
   let workspacePath = "";
   let gitBranch: string | undefined;
@@ -242,8 +271,8 @@ function parseDshEventRecords(
       continue;
     }
 
-    const { text, thinking } = extractDshTextAndThinking(sourceObj);
-    const toolCalls = extractDshToolCalls(sourceObj);
+    const { text, thinking } = extractDshTextAndThinking(sourceObj, includeDetails);
+    const toolCalls = extractDshToolCalls(sourceObj, includeDetails);
 
     let finalContent = text;
     if (!finalContent && toolCalls.length > 0 && rawRole === "assistant") {
@@ -257,7 +286,7 @@ function parseDshEventRecords(
       rec.timestamp ?? rec.created_at ?? sourceObj.timestamp,
       fallbackUpdatedAt,
     );
-    const thinkingSummary = summarizeThinking(thinking);
+    const thinkingSummary = includeDetails ? summarizeThinking(thinking) : undefined;
     const msgId =
       asNonEmptyString(rec.id) ??
       asNonEmptyString(sourceObj.id) ??
@@ -269,12 +298,12 @@ function parseDshEventRecords(
       content: finalContent,
       timestamp,
       ...(thinkingSummary ? { thinkingSummary } : {}),
-      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      ...(includeDetails && toolCalls.length > 0 ? { toolCalls } : {}),
     });
   }
 
-  return finalizeDiscoveredSession({
-    engine: "dsh",
+  return {
+    engine: "dsh" as const,
     rawSessionId,
     explicitTitle,
     workspacePath: workspacePath || "/unknown-workspace",
@@ -284,15 +313,10 @@ function parseDshEventRecords(
     fallbackUpdatedAt,
     gitBranch,
     model,
-  });
+  };
 }
 
-function parseDshJsonDocument(
-  doc: JsonRecord,
-  filePath: string,
-  fallbackCreatedAt: string,
-  fallbackUpdatedAt: string,
-): DiscoveredSessionDetail | null {
+function buildDshRecordsFromJsonDoc(doc: JsonRecord): JsonRecord[] {
   const rawEvents = Array.isArray(doc.messages)
     ? doc.messages
     : Array.isArray(doc.events)
@@ -312,7 +336,7 @@ function parseDshJsonDocument(
       eventRecords.push(item);
     }
   }
-  return parseDshEventRecords(eventRecords, filePath, fallbackCreatedAt, fallbackUpdatedAt);
+  return eventRecords;
 }
 
 function sqlCellString(val: SQLOutputValue | undefined): string | undefined {
@@ -329,6 +353,7 @@ function extractSessionsFromDshSqlite(
   db: DatabaseSync,
   dbPath: string,
   fallbackIso: string,
+  targetRawId?: string,
 ): DiscoveredSessionDetail[] {
   const tableRows = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -351,6 +376,16 @@ function extractSessionsFromDshSqlite(
   );
 
   const sRows = db.prepare(`SELECT * FROM "${sessionTable}"`).all() as SqlRow[];
+  const filteredSRows = targetRawId
+    ? sRows.filter(
+        (r) => (sqlCellString(r.id) ?? sqlCellString(r.session_id)) === targetRawId,
+      )
+    : sRows;
+
+  if (filteredSRows.length === 0) {
+    return [];
+  }
+
   const mRows = msgTable
     ? (db.prepare(`SELECT * FROM "${msgTable}"`).all() as SqlRow[])
     : [];
@@ -358,7 +393,7 @@ function extractSessionsFromDshSqlite(
   const msgsBySession = new Map<string, SqlRow[]>();
   for (const m of mRows) {
     const sid = sqlCellString(m.session_id) ?? sqlCellString(m.sessionId);
-    if (!sid) {
+    if (!sid || (targetRawId && sid !== targetRawId)) {
       continue;
     }
     const list = msgsBySession.get(sid);
@@ -371,7 +406,7 @@ function extractSessionsFromDshSqlite(
 
   const results: DiscoveredSessionDetail[] = [];
 
-  for (const sRow of sRows) {
+  for (const sRow of filteredSRows) {
     const rawSessionId = sqlCellString(sRow.id) ?? sqlCellString(sRow.session_id);
     if (!rawSessionId) {
       continue;
@@ -454,11 +489,14 @@ function extractSessionsFromDshSqlite(
       model,
       title: explicitTitle,
     };
-    const detail = parseDshEventRecords(
-      [header, ...eventRecords],
-      dbPath,
-      createdIso,
-      updatedIso,
+    const detail = finalizeDiscoveredSession(
+      extractDshSessionCore(
+        [header, ...eventRecords],
+        dbPath,
+        createdIso,
+        updatedIso,
+        Boolean(targetRawId),
+      ),
     );
     if (detail) {
       results.push(detail);
@@ -468,22 +506,118 @@ function extractSessionsFromDshSqlite(
   return results;
 }
 
-export async function scanDshSessions(customRoot?: string): Promise<EngineScanResult> {
+async function parseDshNonPlainFile(
+  filePath: string,
+  includeDetails: boolean,
+): Promise<DiscoveredSessionDetail | null> {
+  const { createdAt, updatedAt } = await safeStatDates(filePath);
+  const textDecoder = new TextDecoder("utf-8");
+  let textContent: string;
+  if (filePath.endsWith(".zst")) {
+    const compressedBuf = await fsp.readFile(filePath);
+    const decompressed = decompress(new Uint8Array(compressedBuf));
+    textContent = textDecoder.decode(decompressed);
+  } else {
+    textContent = await fsp.readFile(filePath, "utf8");
+  }
+
+  const trimmed = textContent.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  if (
+    (filePath.endsWith(".json") || filePath.endsWith(".json.zst")) &&
+    !trimmed.includes("\n{")
+  ) {
+    const doc: unknown = JSON.parse(trimmed);
+    if (isJsonRecord(doc)) {
+      return finalizeDiscoveredSession(
+        extractDshSessionCore(
+          buildDshRecordsFromJsonDoc(doc),
+          filePath,
+          createdAt,
+          updatedAt,
+          includeDetails,
+        ),
+      );
+    }
+  }
+
+  const records = parseJsonlRecords(textContent);
+  return finalizeDiscoveredSession(
+    extractDshSessionCore(records, filePath, createdAt, updatedAt, includeDetails),
+  );
+}
+
+export async function readDshSessionDetail(
+  sourcePath: string,
+  rawSessionId: string,
+): Promise<DiscoveredSessionDetail | null> {
+  if (sourcePath.endsWith(".db") || sourcePath.endsWith(".sqlite")) {
+    if (!(await isRegularFile(sourcePath))) {
+      return null;
+    }
+    const { updatedAt } = await safeStatDates(sourcePath);
+    const rows = await withReadOnlySqlite(sourcePath, (db) =>
+      extractSessionsFromDshSqlite(db, sourcePath, updatedAt, rawSessionId),
+    ).catch(() => []);
+    return rows[0] ?? null;
+  }
+
+  if (sourcePath.endsWith(".jsonl")) {
+    const bounded = await readJsonlDetailBounded(sourcePath);
+    if (!bounded || bounded.records.length === 0) {
+      return null;
+    }
+    return finalizeDiscoveredSession(
+      extractDshSessionCore(
+        bounded.records,
+        sourcePath,
+        bounded.createdAt,
+        bounded.updatedAt,
+        true,
+      ),
+    );
+  }
+
+  return parseDshNonPlainFile(sourcePath, true).catch(() => null);
+}
+
+export async function prepareDshScan(
+  customRoot: string | undefined,
+  fileCache: FileSummaryCache,
+  sqliteCache: SqliteSummaryCache,
+): Promise<EnginePreparedScan> {
   const baseRoot = resolveDshStorageRoot(customRoot);
 
   if (
     (baseRoot.endsWith(".db") || baseRoot.endsWith(".sqlite")) &&
     (await isRegularFile(baseRoot))
   ) {
-    const { updatedAt } = await safeStatDates(baseRoot);
-    const sessions = await withReadOnlySqlite(baseRoot, (db) =>
-      extractSessionsFromDshSqlite(db, baseRoot, updatedAt),
-    ).catch(() => []);
     return {
       engine: "dsh",
       storageRoot: baseRoot,
       storageDetected: true,
-      sessions,
+      totalItems: 1,
+      runScan: async (onItemDone) => {
+        const sig = await computeSqliteSignature(baseRoot);
+        const cached = sig ? sqliteCache.get(baseRoot) : undefined;
+        if (cached && cached.signature === sig) {
+          onItemDone(cached.summaries.length);
+          return { summaries: cached.summaries, cacheHits: 1 };
+        }
+        const { updatedAt } = await safeStatDates(baseRoot);
+        const details = await withReadOnlySqlite(baseRoot, (db) =>
+          extractSessionsFromDshSqlite(db, baseRoot, updatedAt),
+        ).catch(() => []);
+        const summaries = details.map((d) => toSessionSummary(d));
+        if (sig) {
+          sqliteCache.set(baseRoot, { signature: sig, summaries });
+        }
+        onItemDone(summaries.length);
+        return { summaries, cacheHits: 0 };
+      },
     };
   }
 
@@ -498,86 +632,141 @@ export async function scanDshSessions(customRoot?: string): Promise<EngineScanRe
       engine: "dsh",
       storageRoot: sessionsSubdir,
       storageDetected: false,
-      sessions: [],
+      totalItems: 0,
+      runScan: async () => ({ summaries: [], cacheHits: 0 }),
     };
   }
 
-  const sessionMap = new Map<string, DiscoveredSessionDetail>();
   const scanDir = hasSessionsSubdir ? sessionsSubdir : baseRoot;
+  const candidateFiles = (await isDirectory(scanDir))
+    ? await walkFiles(
+        scanDir,
+        (_full, name) =>
+          name.endsWith(".jsonl") ||
+          name.endsWith(".jsonl.zst") ||
+          name.endsWith(".zst") ||
+          name.endsWith(".json"),
+        4,
+      )
+    : [];
 
-  if (await isDirectory(scanDir)) {
-    const candidateFiles = await walkFiles(
-      scanDir,
-      (_full, name) =>
-        name.endsWith(".jsonl") ||
-        name.endsWith(".jsonl.zst") ||
-        name.endsWith(".zst") ||
-        name.endsWith(".json"),
-      4,
-    );
-
-    const textDecoder = new TextDecoder("utf-8");
-
-    for (const filePath of candidateFiles) {
-      try {
-        const { createdAt, updatedAt } = await safeStatDates(filePath);
-        let textContent: string;
-        if (filePath.endsWith(".zst")) {
-          const compressedBuf = await fsp.readFile(filePath);
-          const decompressed = decompress(new Uint8Array(compressedBuf));
-          textContent = textDecoder.decode(decompressed);
-        } else {
-          textContent = await fsp.readFile(filePath, "utf8");
-        }
-
-        const trimmed = textContent.trim();
-        if (!trimmed) {
-          continue;
-        }
-
-        let detail: DiscoveredSessionDetail | null = null;
-        if (
-          (filePath.endsWith(".json") || filePath.endsWith(".json.zst")) &&
-          !trimmed.includes("\n{")
-        ) {
-          const doc: unknown = JSON.parse(trimmed);
-          if (isJsonRecord(doc)) {
-            detail = parseDshJsonDocument(doc, filePath, createdAt, updatedAt);
-          }
-        }
-        if (!detail) {
-          const records = parseJsonlRecords(textContent);
-          detail = parseDshEventRecords(records, filePath, createdAt, updatedAt);
-        }
-        if (detail && !sessionMap.has(detail.rawSessionId)) {
-          sessionMap.set(detail.rawSessionId, detail);
-        }
-      } catch {
-        // Gracefully skip corrupted Zstd frames or malformed files
-      }
-    }
-  }
-
-  if (hasDataDb) {
-    try {
-      const { updatedAt } = await safeStatDates(dataDbPath);
-      const dbSessions = await withReadOnlySqlite(dataDbPath, (db) =>
-        extractSessionsFromDshSqlite(db, dataDbPath, updatedAt),
-      );
-      for (const s of dbSessions) {
-        if (!sessionMap.has(s.rawSessionId)) {
-          sessionMap.set(s.rawSessionId, s);
-        }
-      }
-    } catch {
-      // Ignore unreadable data.db
-    }
-  }
+  const totalItems = candidateFiles.length + (hasDataDb ? 1 : 0);
 
   return {
     engine: "dsh",
     storageRoot: hasSessionsSubdir ? sessionsSubdir : baseRoot,
     storageDetected: true,
-    sessions: Array.from(sessionMap.values()),
+    totalItems,
+    runScan: async (onItemDone) => {
+      const sessionMap = new Map<string, DiscoveredSession>();
+      let cacheHits = 0;
+
+      await runWithConcurrency(candidateFiles, 16, async (filePath) => {
+        try {
+          if (filePath.endsWith(".jsonl")) {
+            const { summary, fromCache } = await sampleJsonlFileSummary({
+              filePath,
+              cache: fileCache,
+              parseSummaryFromRecords: (records, fp, createdAt, updatedAt) =>
+                finalizeSessionSummary(
+                  extractDshSessionCore(records, fp, createdAt, updatedAt, false),
+                ),
+            });
+            if (fromCache) cacheHits += 1;
+            if (summary && !sessionMap.has(summary.rawSessionId)) {
+              sessionMap.set(summary.rawSessionId, summary);
+              onItemDone(1);
+            } else {
+              onItemDone(0);
+            }
+            return;
+          }
+
+          const stat = await fsp.stat(filePath);
+          const cached = fileCache.get(filePath);
+          let summary: DiscoveredSession | null;
+          if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+            summary = cached.summary;
+            cacheHits += 1;
+          } else {
+            const detail = await parseDshNonPlainFile(filePath, false);
+            summary = detail ? toSessionSummary(detail) : null;
+            fileCache.set(filePath, {
+              mtimeMs: stat.mtimeMs,
+              size: stat.size,
+              summary,
+            });
+          }
+
+          if (summary && !sessionMap.has(summary.rawSessionId)) {
+            sessionMap.set(summary.rawSessionId, summary);
+            onItemDone(1);
+          } else {
+            onItemDone(0);
+          }
+        } catch {
+          onItemDone(0);
+        }
+      });
+
+      if (hasDataDb) {
+        try {
+          const sig = await computeSqliteSignature(dataDbPath);
+          const cached = sig ? sqliteCache.get(dataDbPath) : undefined;
+          let dbSummaries: DiscoveredSession[];
+          if (cached && cached.signature === sig) {
+            dbSummaries = cached.summaries;
+            cacheHits += 1;
+          } else {
+            const { updatedAt } = await safeStatDates(dataDbPath);
+            const details = await withReadOnlySqlite(dataDbPath, (db) =>
+              extractSessionsFromDshSqlite(db, dataDbPath, updatedAt),
+            );
+            dbSummaries = details.map((d) => toSessionSummary(d));
+            if (sig) {
+              sqliteCache.set(dataDbPath, { signature: sig, summaries: dbSummaries });
+            }
+          }
+          let added = 0;
+          for (const s of dbSummaries) {
+            if (!sessionMap.has(s.rawSessionId)) {
+              sessionMap.set(s.rawSessionId, s);
+              added += 1;
+            }
+          }
+          onItemDone(added);
+        } catch {
+          onItemDone(0);
+        }
+      }
+
+      return { summaries: Array.from(sessionMap.values()), cacheHits };
+    },
+  };
+}
+
+export async function scanDshSessions(customRoot?: string): Promise<EngineScanResult> {
+  const prepared = await prepareDshScan(customRoot, new Map(), new Map());
+  if (!prepared.storageDetected) {
+    return {
+      engine: "dsh",
+      storageRoot: prepared.storageRoot,
+      storageDetected: false,
+      sessions: [],
+    };
+  }
+  const { summaries } = await prepared.runScan(() => undefined);
+  const details: DiscoveredSessionDetail[] = [];
+  for (const s of summaries) {
+    const detail = await readDshSessionDetail(s.sourcePath, s.rawSessionId);
+    if (detail) {
+      details.push(detail);
+    }
+  }
+  return {
+    engine: "dsh",
+    storageRoot: prepared.storageRoot,
+    storageDetected: true,
+    sessions: details,
   };
 }

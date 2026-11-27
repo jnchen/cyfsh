@@ -6,6 +6,7 @@ import type {
   CreateShareRequest,
   DiscoveredSession,
   DiscoveredSessionDetail,
+  DiscoveryScanProgress,
   EngineHealthStatus,
   MergeResolution,
   ShareRecord,
@@ -15,13 +16,13 @@ import { Broadcast, PlusCircle } from "@phosphor-icons/react";
 import {
   createOwnerShare,
   decidePendingApproval,
-  fetchDiscoveryOverview,
   fetchOwnerShares,
   fetchSessionDetail,
   fetchWatchtowerSnapshot,
   mergeOwnerShare,
   postOwnerWhisper,
   revokeOwnerShare,
+  streamDiscoveryOverview,
   subscribeWatchtowerStream,
 } from "../lib/api";
 import { buildFullShareUrl, getOwnerShareSecret } from "../lib/format";
@@ -45,6 +46,11 @@ export function OwnerStudioView() {
   const [sessions, setSessions] = useState<DiscoveredSession[]>([]);
   const [discoveryLoading, setDiscoveryLoading] = useState(true);
   const [rescanning, setRescanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState<DiscoveryScanProgress | null>(null);
+  const [lastScanMeta, setLastScanMeta] = useState<{
+    elapsedMs: number;
+    fromCache: boolean;
+  } | null>(null);
   const [offlineFallback, setOfflineFallback] = useState(false);
 
   const [selectedEngine, setSelectedEngine] = useState<AgentEngineId | "ALL">("ALL");
@@ -96,14 +102,30 @@ export function OwnerStudioView() {
     } else {
       setDiscoveryLoading(true);
     }
+    setScanProgress({
+      phase: "discovering_files",
+      scannedItems: 0,
+      totalItems: 0,
+      discoveredSessions: 0,
+      percent: 4,
+      elapsedMs: 0,
+    });
     try {
       const [overview, ownerShares] = await Promise.all([
-        fetchDiscoveryOverview(rescan),
+        streamDiscoveryOverview(rescan, (prog) => {
+          setScanProgress(prog);
+        }),
         fetchOwnerShares(),
       ]);
       setEngines(overview.engines);
       setSessions(overview.sessions);
       setOfflineFallback(overview.offlineFallback);
+      if (overview.elapsedMs !== undefined) {
+        setLastScanMeta({
+          elapsedMs: overview.elapsedMs,
+          fromCache: Boolean(overview.fromCache),
+        });
+      }
       setShares(ownerShares);
 
       setSelectedSessionId((prev) => {
@@ -125,6 +147,7 @@ export function OwnerStudioView() {
     } finally {
       setDiscoveryLoading(false);
       setRescanning(false);
+      setScanProgress(null);
     }
   }, []);
 
@@ -382,6 +405,9 @@ export function OwnerStudioView() {
             <SessionExplorerPane
               sessions={sessions}
               loading={discoveryLoading}
+              rescanning={rescanning}
+              scanProgress={scanProgress}
+              lastScanMeta={lastScanMeta}
               selectedSessionId={selectedSessionId}
               selectedEngine={selectedEngine}
               searchQuery={searchQuery}

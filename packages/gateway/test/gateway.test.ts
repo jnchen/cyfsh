@@ -682,5 +682,14 @@ describe("@cyfsh/gateway — Zero-Trust Share Lifecycle & Security Guarantees", 
     );
     expect(lsExit).toBe(0);
     expect(outLines.join("\n")).toContain("codex-sess-beta");
+
+    // Verify /api/owner/discovery/stream SSE progress & complete events
+    const streamRes = await gw.app.request("/api/owner/discovery/stream?refresh=1");
+    expect(streamRes.status).toBe(200);
+    expect(streamRes.headers.get("content-type")).toContain("text/event-stream");
+    const sseText = await streamRes.text();
+    expect(sseText).toContain("event: progress");
+    expect(sseText).toContain("event: complete");
+    expect(sseText).toContain("claude-sess-alpha");
   });
 });

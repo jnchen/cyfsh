@@ -58,6 +58,16 @@ export interface UiMessages {
     sampleBadge: string;
     localDiskBadge: string;
     msgsCount: (count: number) => string;
+    scanningPreparing: string;
+    scanningEngine: (engineName: string) => string;
+    scanProgressStats: (
+      scanned: number,
+      total: number,
+      found: number,
+      ms: number,
+    ) => string;
+    scanCompletedBadge: (ms: number, cached: boolean) => string;
+    loadMoreSessions: (remaining: number) => string;
   };
   transcript: {
     ariaLabel: string;
@@ -263,6 +273,14 @@ const MESSAGES_ZH: UiMessages = {
     sampleBadge: "内置演示",
     localDiskBadge: "本地原生",
     msgsCount: (count) => `${count} 条消息`,
+    scanningPreparing: "正在索引本地会话目录…",
+    scanningEngine: (engineName) => `正在扫描 ${engineName}…`,
+    scanProgressStats: (scanned, total, found, ms) =>
+      total > 0
+        ? `${scanned} / ${total} 项 · 已发现 ${found} 条 · ${ms}ms`
+        : `正在统计本地存储项 · ${ms}ms`,
+    scanCompletedBadge: (ms, cached) => `${cached ? "增量缓存" : "扫描"} ${ms}ms`,
+    loadMoreSessions: (remaining) => `加载更多本地会话（剩余 ${remaining} 条）`,
   },
   transcript: {
     ariaLabel: "会话对话详情与按条勾选时间线",
@@ -475,6 +493,14 @@ const MESSAGES_EN: UiMessages = {
     sampleBadge: "SAMPLE",
     localDiskBadge: "LOCAL DISK",
     msgsCount: (count) => `${count} msgs`,
+    scanningPreparing: "Indexing local session directories…",
+    scanningEngine: (engineName) => `Scanning ${engineName}…`,
+    scanProgressStats: (scanned, total, found, ms) =>
+      total > 0
+        ? `${scanned} / ${total} items · ${found} found · ${ms}ms`
+        : `Discovering storage roots · ${ms}ms`,
+    scanCompletedBadge: (ms, cached) => `${cached ? "Cached" : "Scanned"} ${ms}ms`,
+    loadMoreSessions: (remaining) => `Load more sessions (${remaining} remaining)`,
   },
   transcript: {
     ariaLabel: "Session Transcript and Cherry-Pick Timeline",
