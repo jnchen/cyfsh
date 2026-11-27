@@ -191,6 +191,7 @@ export interface UiMessages {
     colleagueFallback: string;
     agentLabel: string;
     generatingAria: string;
+    thinkingStatus: (elapsedSec: number) => string;
     awaitingApprovalNotice: (host: string) => string;
     closedByHostTitle: (host: string) => string;
     closedByHostDesc: (turns: number) => string;
@@ -377,6 +378,10 @@ const MESSAGES_ZH: UiMessages = {
     colleagueFallback: "同事",
     agentLabel: "AI 助手",
     generatingAria: "AI 正在思考回复",
+    thinkingStatus: (elapsedSec) =>
+      elapsedSec < 4
+        ? "AI 正在思考问题…"
+        : `AI 正在只读分析项目上下文并整理回复… (${elapsedSec}s)`,
     awaitingApprovalNotice: (host) => `该操作需要发起人（${host}）确认，请稍候…`,
     closedByHostTitle: (host) => `${host} 已结束本次分享`,
     closedByHostDesc: (turns) => `你们的 ${turns} 轮沟通要点已自动汇总给发起人，现在可以关闭页面了。`,
@@ -565,6 +570,10 @@ const MESSAGES_EN: UiMessages = {
     colleagueFallback: "Teammate",
     agentLabel: "AI Assistant",
     generatingAria: "AI is replying",
+    thinkingStatus: (elapsedSec) =>
+      elapsedSec < 4
+        ? "AI is thinking…"
+        : `AI is inspecting project context and drafting a reply… (${elapsedSec}s)`,
     awaitingApprovalNotice: (host) => `Waiting for ${host} to approve this action…`,
     closedByHostTitle: (host) => `Ended by ${host}`,
     closedByHostDesc: (turns) =>

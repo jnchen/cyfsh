@@ -139,15 +139,27 @@ function resolveEffectiveMode(options: RuntimeAdapterOptions): "live" | "sandbox
   return "live";
 }
 
-function resolveSafeWorkingDir(workspacePath: string): string {
+function resolveSafeWorkingDir(
+  workspacePath: string,
+  artifactsDir: string,
+): { cwd: string; workspaceExists: boolean } {
   try {
-    if (workspacePath && fs.existsSync(workspacePath) && fs.statSync(workspacePath).isDirectory()) {
-      return workspacePath;
+    if (
+      workspacePath &&
+      fs.existsSync(workspacePath) &&
+      fs.statSync(workspacePath).isDirectory()
+    ) {
+      return { cwd: fs.realpathSync(workspacePath), workspaceExists: true };
     }
   } catch {
-    // Fall through
+    // Fall through to isolated empty directory
   }
-  return process.cwd();
+  const isolatedDir = path.join(artifactsDir, "isolated-cwd");
+  fs.mkdirSync(isolatedDir, { recursive: true });
+  return {
+    cwd: fs.existsSync(isolatedDir) ? fs.realpathSync(isolatedDir) : isolatedDir,
+    workspaceExists: false,
+  };
 }
 
 function buildConversationTurnPayload(request: RuntimeTurnRequest): string {
@@ -173,18 +185,55 @@ function buildConversationTurnPayload(request: RuntimeTurnRequest): string {
   return lines.join("\n");
 }
 
-function parseStructuredJsonRecords(records: Record<string, unknown>[]): {
+interface ParsedCliStreamOutput {
   reply: string;
   thinking: string;
-} {
+  observations: string[];
+  hitMaxTurns: boolean;
+  resultError: string;
+}
+
+function extractToolResultSnippet(rawContent: unknown): string {
+  if (typeof rawContent === "string") {
+    return rawContent.trim();
+  }
+  if (Array.isArray(rawContent)) {
+    const parts: string[] = [];
+    for (const item of rawContent) {
+      if (typeof item === "object" && item !== null) {
+        const rec = item as Record<string, unknown>;
+        if (typeof rec["text"] === "string") {
+          parts.push(rec["text"]);
+        }
+      }
+    }
+    return parts.join("\n").trim();
+  }
+  return "";
+}
+
+function parseStructuredJsonRecords(records: Record<string, unknown>[]): ParsedCliStreamOutput {
   const replyParts: string[] = [];
   const thinkingParts: string[] = [];
+  const observations: string[] = [];
   let finalResult: string | null = null;
+  let hitMaxTurns = false;
+  let resultError = "";
 
   for (const obj of records) {
     const recType = typeof obj["type"] === "string" ? obj["type"] : "";
-    if (recType === "result" && typeof obj["result"] === "string") {
-      finalResult = obj["result"].trim();
+    if (recType === "result") {
+      const subtype = typeof obj["subtype"] === "string" ? obj["subtype"] : "";
+      const isError = obj["is_error"] === true || subtype.startsWith("error_");
+      if (subtype === "error_max_turns") {
+        hitMaxTurns = true;
+      }
+      const resStr = typeof obj["result"] === "string" ? obj["result"].trim() : "";
+      if (isError) {
+        resultError = resStr || subtype;
+      } else if (resStr.length > 0) {
+        finalResult = resStr;
+      }
     } else if (recType === "reasoning") {
       for (const key of ["rawContent", "summary", "content"]) {
         const arr = obj[key];
@@ -220,7 +269,8 @@ function parseStructuredJsonRecords(records: Record<string, unknown>[]): {
               (bType === "text" || bType === "output_text") &&
               typeof b["text"] === "string"
             ) {
-              replyParts.push(b["text"]);
+              const textVal = b["text"].trim();
+              if (textVal) replyParts.push(textVal);
             } else if (
               (bType === "thinking" || bType === "reasoning" || bType === "reasoning_text") &&
               (typeof b["thinking"] === "string" || typeof b["text"] === "string")
@@ -228,31 +278,73 @@ function parseStructuredJsonRecords(records: Record<string, unknown>[]): {
               thinkingParts.push(
                 typeof b["thinking"] === "string" ? b["thinking"] : (b["text"] as string),
               );
+            } else if (bType === "tool_use" && typeof b["name"] === "string") {
+              if (observations.length < 16) {
+                const inputPreview = JSON.stringify(b["input"] ?? {}).slice(0, 240);
+                observations.push(`[Tool Call: ${b["name"]}] ${inputPreview}`);
+              }
             }
           }
         }
-      } else if (typeof msg["content"] === "string") {
-        replyParts.push(msg["content"]);
+      } else if (typeof msg["content"] === "string" && msg["content"].trim()) {
+        replyParts.push(msg["content"].trim());
       }
-    } else if (!recType && typeof obj["result"] === "string") {
+    } else if (
+      recType === "user" &&
+      typeof obj["message"] === "object" &&
+      obj["message"] !== null
+    ) {
+      const msg = obj["message"] as Record<string, unknown>;
+      if (Array.isArray(msg["content"]) && observations.length < 16) {
+        for (const block of msg["content"]) {
+          if (typeof block === "object" && block !== null) {
+            const b = block as Record<string, unknown>;
+            if (b["type"] === "tool_result") {
+              const snippet = extractToolResultSnippet(b["content"]);
+              if (snippet && !snippet.includes("[CYFGuard]")) {
+                observations.push(
+                  `[Tool Result]: ${snippet.length > 1200 ? `${snippet.slice(0, 1200)}...` : snippet}`,
+                );
+              }
+            }
+          }
+        }
+      }
+    } else if (!recType && typeof obj["result"] === "string" && obj["result"].trim()) {
       finalResult = obj["result"].trim();
-    } else if (!recType && typeof obj["content"] === "string") {
-      replyParts.push(obj["content"]);
+    } else if (!recType && typeof obj["content"] === "string" && obj["content"].trim()) {
+      replyParts.push(obj["content"].trim());
     }
   }
 
+  const joinedReply = replyParts.join("\n\n").trim();
   return {
-    reply: (finalResult ?? replyParts.join("\n\n")).trim(),
+    reply: (finalResult && finalResult.length > 0 ? finalResult : joinedReply).trim(),
     thinking: thinkingParts.join("\n").trim(),
+    observations,
+    hitMaxTurns,
+    resultError,
   };
 }
 
-function parseClaudeJsonOutput(rawStdout: string): { reply: string; thinking: string } {
+export { resolveSafeWorkingDir };
+export function parseClaudeJsonOutput(rawStdout: string): ParsedCliStreamOutput {
   const trimmed = rawStdout.trim();
-  if (!trimmed) return { reply: "", thinking: "" };
+  if (!trimmed) {
+    return {
+      reply: "",
+      thinking: "",
+      observations: [],
+      hitMaxTurns: false,
+      resultError: "",
+    };
+  }
 
   // Handle single JSON object (`claude -p --output-format json`) OR JSON array (`codebuddy -p --output-format json`)
-  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+  if (
+    (trimmed.startsWith("{") && !trimmed.includes("\n{")) ||
+    trimmed.startsWith("[")
+  ) {
     try {
       const parsed: unknown = JSON.parse(trimmed);
       if (Array.isArray(parsed)) {
@@ -260,11 +352,10 @@ function parseClaudeJsonOutput(rawStdout: string): { reply: string; thinking: st
           (item): item is Record<string, unknown> =>
             typeof item === "object" && item !== null,
         );
-        const res = parseStructuredJsonRecords(objs);
-        if (res.reply) return res;
-      } else if (typeof parsed === "object" && parsed !== null) {
-        const res = parseStructuredJsonRecords([parsed as Record<string, unknown>]);
-        if (res.reply) return res;
+        return parseStructuredJsonRecords(objs);
+      }
+      if (typeof parsed === "object" && parsed !== null) {
+        return parseStructuredJsonRecords([parsed as Record<string, unknown>]);
       }
     } catch {
       // Fall through to NDJSON line-by-line parsing
@@ -285,10 +376,16 @@ function parseClaudeJsonOutput(rawStdout: string): { reply: string; thinking: st
     }
   }
 
-  const res = parseStructuredJsonRecords(ndjsonRecords);
+  if (ndjsonRecords.length > 0) {
+    return parseStructuredJsonRecords(ndjsonRecords);
+  }
+
   return {
-    reply: res.reply || trimmed,
-    thinking: res.thinking,
+    reply: trimmed,
+    thinking: "",
+    observations: [],
+    hitMaxTurns: false,
+    resultError: "",
   };
 }
 
@@ -434,8 +531,12 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
     cwd: string;
     env: Record<string, string>;
     stdinPayload?: string;
+    idleTimeoutMs?: number;
+    maxTotalTimeoutMs?: number;
   }): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
-    const timeoutMs = this.options.turnTimeoutMs ?? 65_000;
+    const idleTimeoutMs = params.idleTimeoutMs ?? this.options.turnTimeoutMs ?? 90_000;
+    const maxTotalTimeoutMs =
+      params.maxTotalTimeoutMs ?? Math.max(Math.round(idleTimeoutMs * 2.5), 210_000);
 
     return new Promise((resolve, reject) => {
       const child = spawn(
@@ -454,6 +555,28 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
       let stderr = "";
       let timedOut = false;
       let settled = false;
+      let idleTimer: ReturnType<typeof setTimeout> | null = null;
+      let postKillTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const clearAllTimers = () => {
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = null;
+        }
+        clearTimeout(totalTimer);
+        if (postKillTimer) {
+          clearTimeout(postKillTimer);
+          postKillTimer = null;
+        }
+      };
+
+      const finish = (code: number | null) => {
+        if (settled) return;
+        settled = true;
+        clearAllTimers();
+        this.activeProcesses.delete(params.shareId);
+        resolve({ code, stdout, stderr, timedOut });
+      };
 
       const killChild = () => {
         if (!child.killed) {
@@ -463,36 +586,59 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
             // Ignore
           }
         }
+        if (process.platform === "win32" && child.pid) {
+          try {
+            const tk = spawn("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
+              stdio: "ignore",
+              windowsHide: true,
+            });
+            tk.unref();
+          } catch {
+            // Ignore
+          }
+        }
+        if (!postKillTimer) {
+          postKillTimer = setTimeout(() => {
+            finish(null);
+          }, 1500);
+        }
+      };
+
+      const resetIdleTimer = () => {
+        if (settled) return;
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          timedOut = true;
+          killChild();
+        }, idleTimeoutMs);
       };
 
       this.activeProcesses.set(params.shareId, killChild);
+      resetIdleTimer();
 
-      const timer = setTimeout(() => {
+      const totalTimer = setTimeout(() => {
         timedOut = true;
         killChild();
-      }, timeoutMs);
+      }, maxTotalTimeoutMs);
 
       child.stdout.on("data", (chunk: Buffer) => {
         stdout += chunk.toString("utf8");
+        resetIdleTimer();
       });
       child.stderr.on("data", (chunk: Buffer) => {
         stderr += chunk.toString("utf8");
+        resetIdleTimer();
       });
       child.on("error", (err) => {
-        clearTimeout(timer);
-        this.activeProcesses.delete(params.shareId);
         if (!settled) {
           settled = true;
+          clearAllTimers();
+          this.activeProcesses.delete(params.shareId);
           reject(err);
         }
       });
       child.on("close", (code) => {
-        clearTimeout(timer);
-        this.activeProcesses.delete(params.shareId);
-        if (!settled) {
-          settled = true;
-          resolve({ code, stdout, stderr, timedOut });
-        }
+        finish(code);
       });
 
       if (params.stdinPayload !== undefined) {
@@ -627,11 +773,12 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
   ): Promise<RuntimeTurnResult> {
     const { context } = request;
     const artifactsDir = this.resolveArtifactsDir(context);
+    const safeWs = resolveSafeWorkingDir(context.workspacePath, artifactsDir);
     const bundle = buildGuardArtifactBundle(
       artifactsDir,
       {
         shareId: context.shareId,
-        workspacePath: context.workspacePath,
+        workspacePath: safeWs.cwd,
         permissionTier: context.permissionTier,
         writableGlobs: context.writableGlobs,
       },
@@ -651,13 +798,17 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
     const cliArgs: string[] = [
       "-p",
       "--output-format",
-      "json",
+      "stream-json",
+      "--verbose",
+      "--max-turns",
+      safeWs.workspaceExists ? "10" : "2",
       "--strict-mcp-config",
       "--mcp-config",
       bundle.emptyMcpConfigPath,
       "--settings",
       bundle.claudeSettingsPath,
-      `--tools=${allowedTools}`,
+      `--tools=${safeWs.workspaceExists ? allowedTools : ""}`,
+      ...(safeWs.workspaceExists ? [`--allowedTools=${allowedTools}`] : []),
       "--permission-mode",
       "dontAsk",
       "--append-system-prompt-file",
@@ -674,12 +825,13 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
       ? `[Colleague (${request.guestName})]:\n${request.prompt}`
       : buildConversationTurnPayload(request);
 
+    const childEnv = this.buildBaseEnv(context, bundle.guardScriptPath);
     const { code, stdout, stderr, timedOut } = await this.spawnAndCollect({
       shareId: context.shareId,
       target,
       args: cliArgs,
-      cwd: resolveSafeWorkingDir(context.workspacePath),
-      env: this.buildBaseEnv(context, bundle.guardScriptPath),
+      cwd: safeWs.cwd,
+      env: childEnv,
       stdinPayload: turnInput,
     });
 
@@ -707,9 +859,63 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
       };
     }
 
+    // If multi-turn workspace inspection hit max-turns or timed out after gathering observations, run a 1-turn synthesis pass
+    if (
+      (parsed.hitMaxTurns || timedOut) &&
+      (parsed.observations.length > 0 || parsed.thinking.length > 0)
+    ) {
+      const synthesisInput = [
+        turnInput,
+        "",
+        "<workspace_inspection_notes>",
+        ...parsed.observations.slice(-10),
+        ...(parsed.thinking ? [`[Prior Reasoning]:\n${parsed.thinking.slice(-2400)}`] : []),
+        "</workspace_inspection_notes>",
+        "",
+        "Instruction: Based on the workspace inspection notes and approved context above, write a complete, clear, and helpful response to the colleague now without calling any tools.",
+      ].join("\n");
+
+      const synthRes = await this.spawnAndCollect({
+        shareId: context.shareId,
+        target,
+        args: [
+          "-p",
+          "--output-format",
+          "stream-json",
+          "--verbose",
+          "--max-turns",
+          "1",
+          "--strict-mcp-config",
+          "--mcp-config",
+          bundle.emptyMcpConfigPath,
+          "--tools=",
+          "--no-session-persistence",
+          "--append-system-prompt-file",
+          systemEnvelopeFile,
+        ],
+        cwd: safeWs.cwd,
+        env: childEnv,
+        stdinPayload: synthesisInput,
+        idleTimeoutMs: 45_000,
+        maxTotalTimeoutMs: 60_000,
+      });
+      const synthParsed = parseClaudeJsonOutput(synthRes.stdout);
+      if (synthParsed.reply) {
+        return {
+          blockedByGuard: false,
+          thinkingTrace:
+            [parsed.thinking, synthParsed.thinking].filter(Boolean).join("\n") ||
+            `[Claude Code Synthesized After Inspection]`,
+          replyContent: synthParsed.reply,
+        };
+      }
+    }
+
     const diag = timedOut
       ? "Claude Code CLI timed out waiting for upstream model response."
-      : stderr.trim() || stdout.trim() || `Claude CLI exited with code ${String(code)}`;
+      : parsed.resultError ||
+        stderr.trim() ||
+        `Claude CLI exited with code ${String(code)}`;
     return {
       blockedByGuard: false,
       thinkingTrace: `[Claude Live CLI Diagnostic (exit=${String(code)})] ${diag}`,
@@ -826,11 +1032,12 @@ export class CodexAdapter extends BaseEngineAdapter {
   ): Promise<RuntimeTurnResult> {
     const { context } = request;
     const artifactsDir = this.resolveArtifactsDir(context);
+    const safeWs = resolveSafeWorkingDir(context.workspacePath, artifactsDir);
     const bundle = buildGuardArtifactBundle(
       artifactsDir,
       {
         shareId: context.shareId,
-        workspacePath: context.workspacePath,
+        workspacePath: safeWs.cwd,
         permissionTier: context.permissionTier,
         writableGlobs: context.writableGlobs,
       },
@@ -843,7 +1050,6 @@ export class CodexAdapter extends BaseEngineAdapter {
       artifactsDir,
       `codex-last-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.txt`,
     );
-    const safeCwd = resolveSafeWorkingDir(context.workspacePath);
 
     // Strip private MCP servers via `-c mcp_servers={}` and enforce OS read-only sandbox + ephemeral non-persistence
     const cliArgs: string[] = usesNativeFork
@@ -852,6 +1058,8 @@ export class CodexAdapter extends BaseEngineAdapter {
           "mcp_servers={}",
           "-c",
           "stream_max_retries=1",
+          "-c",
+          'model_reasoning_effort="medium"',
           "-c",
           'sandbox_mode="read-only"',
           "exec",
@@ -869,6 +1077,8 @@ export class CodexAdapter extends BaseEngineAdapter {
           "mcp_servers={}",
           "-c",
           "stream_max_retries=1",
+          "-c",
+          'model_reasoning_effort="medium"',
           "exec",
           "--json",
           "--ephemeral",
@@ -876,7 +1086,7 @@ export class CodexAdapter extends BaseEngineAdapter {
           "read-only",
           "--skip-git-repo-check",
           "-C",
-          safeCwd,
+          safeWs.cwd,
           "-o",
           lastMsgFile,
           "-",
@@ -894,7 +1104,7 @@ export class CodexAdapter extends BaseEngineAdapter {
       shareId: context.shareId,
       target,
       args: cliArgs,
-      cwd: safeCwd,
+      cwd: safeWs.cwd,
       env: this.buildBaseEnv(context, bundle.guardScriptPath),
       stdinPayload,
     });
@@ -1027,11 +1237,12 @@ export class OpenCodeAdapter extends BaseEngineAdapter {
   ): Promise<RuntimeTurnResult> {
     const { context } = request;
     const artifactsDir = this.resolveArtifactsDir(context);
+    const safeWs = resolveSafeWorkingDir(context.workspacePath, artifactsDir);
     const bundle = buildGuardArtifactBundle(
       artifactsDir,
       {
         shareId: context.shareId,
-        workspacePath: context.workspacePath,
+        workspacePath: safeWs.cwd,
         permissionTier: context.permissionTier,
         writableGlobs: context.writableGlobs,
       },
@@ -1086,7 +1297,7 @@ export class OpenCodeAdapter extends BaseEngineAdapter {
       shareId: context.shareId,
       target,
       args: cliArgs,
-      cwd: resolveSafeWorkingDir(context.workspacePath),
+      cwd: safeWs.cwd,
       env: {
         ...this.buildBaseEnv(context, bundle.guardScriptPath),
         OPENCODE_CONFIG_CONTENT: strictReadOnlyConfig,
@@ -1186,11 +1397,12 @@ export class DshAdapter extends BaseEngineAdapter {
   ): Promise<RuntimeTurnResult> {
     const { context } = request;
     const artifactsDir = this.resolveArtifactsDir(context);
+    const safeWs = resolveSafeWorkingDir(context.workspacePath, artifactsDir);
     const bundle = buildGuardArtifactBundle(
       artifactsDir,
       {
         shareId: context.shareId,
-        workspacePath: context.workspacePath,
+        workspacePath: safeWs.cwd,
         permissionTier: context.permissionTier,
         writableGlobs: context.writableGlobs,
       },
@@ -1217,7 +1429,7 @@ export class DshAdapter extends BaseEngineAdapter {
       shareId: context.shareId,
       target,
       args: cliArgs,
-      cwd: resolveSafeWorkingDir(context.workspacePath),
+      cwd: safeWs.cwd,
       env: this.buildBaseEnv(context, bundle.guardScriptPath),
       stdinPayload,
     });
@@ -1299,11 +1511,12 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
   ): Promise<RuntimeTurnResult> {
     const { context } = request;
     const artifactsDir = this.resolveArtifactsDir(context);
+    const safeWs = resolveSafeWorkingDir(context.workspacePath, artifactsDir);
     const bundle = buildGuardArtifactBundle(
       artifactsDir,
       {
         shareId: context.shareId,
-        workspacePath: context.workspacePath,
+        workspacePath: safeWs.cwd,
         permissionTier: context.permissionTier,
         writableGlobs: context.writableGlobs,
       },
@@ -1315,17 +1528,26 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
     fs.writeFileSync(systemEnvelopeFile, systemPromptPayload, "utf8");
 
     const usesNativeFork = context.contextMode === "MODE_C_FULL_FORK";
+    const allowedTools =
+      context.permissionTier === "TIER_2_WORKTREE_SANDBOX"
+        ? "Read,Glob,Grep,Edit,Write"
+        : "Read,Glob,Grep";
+
     const cliArgs: string[] = [
       "-p",
       "--output-format",
-      "json",
+      "stream-json",
+      "--verbose",
+      "--max-turns",
+      safeWs.workspaceExists ? "10" : "2",
       "--strict-mcp-config",
       "--mcp-config",
       bundle.emptyMcpConfigPath,
       "--no-session-persistence",
       "--settings",
       bundle.claudeSettingsPath,
-      "--tools=Read,Glob,Grep",
+      `--tools=${safeWs.workspaceExists ? allowedTools : ""}`,
+      ...(safeWs.workspaceExists ? [`--allowedTools=${allowedTools}`] : []),
       "--permission-mode",
       "dontAsk",
       "--system-prompt-file",
@@ -1337,12 +1559,13 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
       ? `[Colleague (${request.guestName})]:\n${request.prompt}`
       : buildConversationTurnPayload(request);
 
+    const childEnv = this.buildBaseEnv(context, bundle.guardScriptPath);
     const { code, stdout, stderr, timedOut } = await this.spawnAndCollect({
       shareId: context.shareId,
       target,
       args: cliArgs,
-      cwd: resolveSafeWorkingDir(context.workspacePath),
-      env: this.buildBaseEnv(context, bundle.guardScriptPath),
+      cwd: safeWs.cwd,
+      env: childEnv,
       stdinPayload: turnInput,
     });
 
@@ -1370,9 +1593,63 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
       };
     }
 
+    // If multi-turn workspace inspection hit max-turns or timed out after gathering observations, run a 1-turn synthesis pass
+    if (
+      (parsed.hitMaxTurns || timedOut) &&
+      (parsed.observations.length > 0 || parsed.thinking.length > 0)
+    ) {
+      const synthesisInput = [
+        turnInput,
+        "",
+        "<workspace_inspection_notes>",
+        ...parsed.observations.slice(-10),
+        ...(parsed.thinking ? [`[Prior Reasoning]:\n${parsed.thinking.slice(-2400)}`] : []),
+        "</workspace_inspection_notes>",
+        "",
+        "Instruction: Based on the workspace inspection notes and approved context above, write a complete, clear, and helpful response to the colleague now without calling any tools.",
+      ].join("\n");
+
+      const synthRes = await this.spawnAndCollect({
+        shareId: context.shareId,
+        target,
+        args: [
+          "-p",
+          "--output-format",
+          "stream-json",
+          "--verbose",
+          "--max-turns",
+          "1",
+          "--strict-mcp-config",
+          "--mcp-config",
+          bundle.emptyMcpConfigPath,
+          "--no-session-persistence",
+          "--tools=",
+          "--system-prompt-file",
+          systemEnvelopeFile,
+        ],
+        cwd: safeWs.cwd,
+        env: childEnv,
+        stdinPayload: synthesisInput,
+        idleTimeoutMs: 45_000,
+        maxTotalTimeoutMs: 60_000,
+      });
+      const synthParsed = parseClaudeJsonOutput(synthRes.stdout);
+      if (synthParsed.reply) {
+        return {
+          blockedByGuard: false,
+          thinkingTrace:
+            [parsed.thinking, synthParsed.thinking].filter(Boolean).join("\n") ||
+            `[CodeBuddy Synthesized After Inspection]`,
+          replyContent: synthParsed.reply,
+        };
+      }
+    }
+
     const diag = timedOut
       ? "CodeBuddy CLI timed out waiting for model response."
-      : stderr.trim() || stdout.trim() || `CodeBuddy CLI exited with code ${String(code)}`;
+      : parsed.resultError ||
+        stderr.trim() ||
+        `CodeBuddy CLI exited with code ${String(code)}`;
     return {
       blockedByGuard: false,
       thinkingTrace: `[CodeBuddy Live CLI Diagnostic (exit=${String(code)})] ${diag}`,

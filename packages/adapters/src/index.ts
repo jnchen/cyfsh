@@ -44,7 +44,9 @@ export {
   createRuntimeAdapterRegistry,
   DshAdapter,
   OpenCodeAdapter,
+  parseClaudeJsonOutput,
   resolveCliSpawnTarget,
+  resolveSafeWorkingDir,
   RuntimeAdapterRegistry,
   type RuntimeAdapterOptions,
 } from "./adapters.js";

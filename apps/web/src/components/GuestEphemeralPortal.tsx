@@ -75,6 +75,7 @@ export function GuestEphemeralPortal({
 
   const [draftPrompt, setDraftPrompt] = useState("");
   const [sending, setSending] = useState(false);
+  const [sendStartedAtMs, setSendStartedAtMs] = useState<number | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -238,6 +239,7 @@ export function GuestEphemeralPortal({
     if (!clean || !guestToken || sending) return;
     setSendError(null);
     setSending(true);
+    setSendStartedAtMs(Date.now());
     setDraftPrompt("");
 
     const optimisticUser: GuestTurnMessage = {
@@ -300,6 +302,7 @@ export function GuestEphemeralPortal({
       }
     } finally {
       setSending(false);
+      setSendStartedAtMs(null);
     }
   };
 
@@ -310,30 +313,38 @@ export function GuestEphemeralPortal({
     bootstrap?.status === "ARCHIVED";
 
   const renderMinimalHeader = (topicTitle?: string, hostName?: string, rightMeta?: React.ReactNode) => (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-200/70 bg-white/90 px-4 backdrop-blur-md sm:px-6 dark:border-zinc-800/80 dark:bg-zinc-950/90">
-      <div className="flex min-w-0 items-center gap-3">
-        <CyfBrandMark compact />
-        {topicTitle && (
+    <header className="flex h-14 shrink-0 items-center justify-between gap-2.5 border-b border-slate-200/70 bg-white/90 px-4 backdrop-blur-md sm:px-5 dark:border-zinc-800/80 dark:bg-zinc-950/90">
+      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        {!embedded && <CyfBrandMark compact />}
+        {topicTitle ? (
           <>
-            <div className="h-3.5 w-px shrink-0 bg-slate-200 dark:bg-zinc-800" aria-hidden="true" />
-            <div className="flex min-w-0 items-baseline gap-2">
-              <h1 className="truncate text-sm font-semibold text-slate-900 dark:text-zinc-100">
+            {!embedded && (
+              <div className="h-3.5 w-px shrink-0 bg-slate-200 dark:bg-zinc-800" aria-hidden="true" />
+            )}
+            <div className="flex min-w-0 flex-1 items-baseline gap-2">
+              <h1 className="min-w-0 truncate text-sm font-semibold text-slate-900 dark:text-zinc-100">
                 {topicTitle}
               </h1>
-              {hostName && (
+              {hostName && !embedded && (
                 <span className="hidden shrink-0 text-xs text-slate-400 sm:inline dark:text-zinc-500">
                   {m.guest.hostPrefix} {hostName}
                 </span>
               )}
             </div>
           </>
+        ) : (
+          embedded && <CyfBrandMark compact />
         )}
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
         {rightMeta}
-        <ThemeSwitchButton />
-        <LanguageSwitchButton />
+        {!embedded && (
+          <>
+            <ThemeSwitchButton />
+            <LanguageSwitchButton />
+          </>
+        )}
         {embedded && onCloseEmbedded && (
           <button
             type="button"
@@ -676,9 +687,16 @@ export function GuestEphemeralPortal({
               <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
                 <Sparkle size={14} weight="fill" className="animate-pulse" />
               </div>
-              <div className="flex-1 space-y-2 pt-1">
-                <div className="h-3.5 w-3/4 animate-pulse rounded-lg bg-slate-100 dark:bg-zinc-800" />
-                <div className="h-3.5 w-1/2 animate-pulse rounded-lg bg-slate-100 dark:bg-zinc-800" />
+              <div className="flex-1 space-y-2 pt-0.5">
+                <div className="text-xs font-medium text-blue-600 dark:text-blue-400">
+                  {m.guest.thinkingStatus(
+                    sendStartedAtMs
+                      ? Math.max(1, Math.floor((nowMs - sendStartedAtMs) / 1000))
+                      : 1,
+                  )}
+                </div>
+                <div className="h-3 w-3/4 animate-pulse rounded-lg bg-slate-100 dark:bg-zinc-800" />
+                <div className="h-3 w-1/2 animate-pulse rounded-lg bg-slate-100 dark:bg-zinc-800" />
               </div>
             </div>
           )}

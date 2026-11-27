@@ -12,7 +12,9 @@ import {
   DshAdapter,
   evaluateAcpPermissionRequest,
   OpenCodeAdapter,
+  parseClaudeJsonOutput,
   resolveCliSpawnTarget,
+  resolveSafeWorkingDir,
   type RuntimeInjectedContext,
 } from "../src/index.js";
 
@@ -349,5 +351,63 @@ describe("@cyfsh/adapters — Real Fail-Closed Hook Execution & Sandbox Triggers
       expect(resolvedAbs?.command).toBe(innerExe);
       expect(resolvedAbs?.useShell).toBe(false);
     }
+  });
+
+  it("isolates missing workspacePath into an empty directory instead of exposing process.cwd() and parses stream-json safely", () => {
+    const guardRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cyf-safe-ws-"));
+    tempDirs.push(guardRoot);
+
+    const missingWs = resolveSafeWorkingDir("/non-existent-demo-workspace/checkout-bff", guardRoot);
+    expect(missingWs.workspaceExists).toBe(false);
+    expect(missingWs.cwd).not.toBe(process.cwd());
+    expect(fs.existsSync(missingWs.cwd)).toBe(true);
+    expect(fs.readdirSync(missingWs.cwd)).toEqual([]);
+
+    const realWsDir = createTempWorkspace();
+    const existingWs = resolveSafeWorkingDir(realWsDir, guardRoot);
+    expect(existingWs.workspaceExists).toBe(true);
+    expect(existingWs.cwd.toLowerCase()).toBe(fs.realpathSync(realWsDir).toLowerCase());
+
+    // Verify stream-json NDJSON parsing when error_max_turns has empty result: must NEVER leak raw JSON lines
+    const maxTurnsStream = [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "s1" }),
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [
+            { type: "thinking", thinking: "Inspecting files for bugs..." },
+            { type: "tool_use", name: "Grep", input: { pattern: "TODO" } },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: "user",
+        message: {
+          content: [
+            { type: "tool_result", content: [{ type: "text", text: "src/app.ts:12: // clean" }] },
+          ],
+        },
+      }),
+      JSON.stringify({ type: "result", subtype: "error_max_turns", is_error: true, result: "" }),
+    ].join("\n");
+
+    const parsedMax = parseClaudeJsonOutput(maxTurnsStream);
+    expect(parsedMax.hitMaxTurns).toBe(true);
+    expect(parsedMax.reply).toBe("");
+    expect(parsedMax.thinking).toContain("Inspecting files for bugs");
+    expect(parsedMax.observations.length).toBe(2);
+
+    // Verify normal stream-json success result extraction
+    const okStream = [
+      JSON.stringify({
+        type: "assistant",
+        message: { content: [{ type: "thinking", thinking: "Checked repo." }, { type: "text", text: "Draft answer" }] },
+      }),
+      JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "## 检查结论\n\n目前核心单测全部通过。" }),
+    ].join("\n");
+    const parsedOk = parseClaudeJsonOutput(okStream);
+    expect(parsedOk.hitMaxTurns).toBe(false);
+    expect(parsedOk.reply).toContain("## 检查结论");
+    expect(parsedOk.thinking).toBe("Checked repo.");
   });
 });

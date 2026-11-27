@@ -346,9 +346,47 @@ export async function runWithConcurrency<T>(
   await Promise.all(Array.from({ length: laneCount }, () => runLane()));
 }
 
+function resolveDashSegmentsOnDisk(rootPrefix: string, rawRest: string): string | null {
+  const parts = rawRest.split("-").filter(Boolean);
+  if (parts.length === 0) {
+    return null;
+  }
+  try {
+    if (!fs.existsSync(rootPrefix)) {
+      return null;
+    }
+    let current = rootPrefix;
+    let i = 0;
+    while (i < parts.length) {
+      let matchedNext: string | null = null;
+      let matchedEnd = i;
+      // Greedily match hyphenated directory names (e.g., `do-yourself`, `code-everywhere`) when they exist on disk
+      for (let j = Math.min(parts.length, i + 6); j > i; j -= 1) {
+        const candidateSeg = parts.slice(i, j).join("-");
+        const candidateFull = path.join(current, candidateSeg);
+        if (fs.existsSync(candidateFull)) {
+          matchedNext = candidateFull;
+          matchedEnd = j;
+          break;
+        }
+      }
+      if (matchedNext) {
+        current = matchedNext;
+        i = matchedEnd;
+      } else {
+        current = path.join(current, parts[i] ?? "");
+        i += 1;
+      }
+    }
+    return fs.existsSync(current) ? current.replace(/\\/g, "/") : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Decodes mangled workspace folder names used by Claude Code (`-Users-alice-app`)
- * and CodeBuddy (`C--Codes-app` or `%2FUsers%2Falice%2Fapp`) when JSONL lines omit `cwd`.
+ * and CodeBuddy (`C--Codes-app`, `c-Codes-ai-app`, or `%2FUsers%2Falice%2Fapp`) when JSONL lines omit `cwd`.
  */
 export function decodeEncodedCwd(encodedDirName: string): string {
   const trimmed = encodedDirName.trim();
@@ -362,16 +400,29 @@ export function decodeEncodedCwd(encodedDirName: string): string {
       // Ignore malformed URI sequence and fall through
     }
   }
-  const winDriveMatch = /^([A-Za-z])--(.+)$/.exec(trimmed);
-  if (winDriveMatch) {
-    const drive = winDriveMatch[1];
-    const rest = winDriveMatch[2];
+  const winDriveDoubleMatch = /^([A-Za-z])--(.+)$/.exec(trimmed);
+  if (winDriveDoubleMatch) {
+    const drive = winDriveDoubleMatch[1];
+    const rest = winDriveDoubleMatch[2];
     if (drive && rest) {
-      return `${drive.toUpperCase()}:/${rest.replace(/-/g, "/")}`;
+      const prefix = `${drive.toUpperCase()}:/`;
+      return resolveDashSegmentsOnDisk(prefix, rest) ?? `${prefix}${rest.replace(/-/g, "/")}`;
+    }
+  }
+  const winDriveSingleMatch = /^([A-Za-z])-(.+)$/.exec(trimmed);
+  if (winDriveSingleMatch) {
+    const drive = winDriveSingleMatch[1];
+    const rest = winDriveSingleMatch[2];
+    if (drive && rest) {
+      const resolved = resolveDashSegmentsOnDisk(`${drive.toUpperCase()}:/`, rest);
+      if (resolved) {
+        return resolved;
+      }
     }
   }
   if (trimmed.startsWith("-")) {
-    return `/${trimmed.slice(1).replace(/-/g, "/")}`;
+    const rest = trimmed.slice(1);
+    return resolveDashSegmentsOnDisk("/", rest) ?? `/${rest.replace(/-/g, "/")}`;
   }
   return trimmed;
 }

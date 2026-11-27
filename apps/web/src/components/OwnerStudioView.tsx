@@ -121,20 +121,31 @@ export function OwnerStudioView() {
       setOfflineFallback(overview.offlineFallback);
       setShares(ownerShares);
 
+      const resolvedInitialSessionId = overview.sessions[0]?.id ?? null;
+
       setSelectedSessionId((prev) => {
         if (prev && overview.sessions.some((s) => s.id === prev)) {
           return prev;
         }
-        return overview.sessions[0]?.id ?? null;
+        return resolvedInitialSessionId;
       });
 
       setActiveShareId((prev) => {
         if (prev && ownerShares.some((s) => s.shareId === prev)) {
           return prev;
         }
-        const firstLive = ownerShares.find(
-          (s) => s.status === "ACTIVE" || s.status === "AWAITING_APPROVAL" || s.status === "PAUSED",
-        );
+        const sessionLive = resolvedInitialSessionId
+          ? ownerShares.find(
+              (s) =>
+                s.discoveredSessionId === resolvedInitialSessionId &&
+                (s.status === "ACTIVE" || s.status === "AWAITING_APPROVAL" || s.status === "PAUSED"),
+            )
+          : undefined;
+        const firstLive =
+          sessionLive ??
+          ownerShares.find(
+            (s) => s.status === "ACTIVE" || s.status === "AWAITING_APPROVAL" || s.status === "PAUSED",
+          );
         return firstLive?.shareId ?? ownerShares[0]?.shareId ?? null;
       });
     } finally {
@@ -254,14 +265,55 @@ export function OwnerStudioView() {
     [watchtowerSnapshot],
   );
 
-  const activeGuestSecret = activeShareId ? getOwnerShareSecret(activeShareId) : "";
-  const activeGuestUrl = useMemo(() => {
-    if (!activeShareId) return null;
-    if (latestMintedUrl && latestMintedUrl.includes(activeShareId)) {
+  const currentSessionShare = useMemo(() => {
+    if (!selectedSessionId) return null;
+    const matching = shares.filter((s) => s.discoveredSessionId === selectedSessionId);
+    if (matching.length === 0) return null;
+    if (activeShareId) {
+      const explicitMatch = matching.find((s) => s.shareId === activeShareId);
+      if (explicitMatch) return explicitMatch;
+    }
+    return (
+      matching.find(
+        (s) => s.status === "ACTIVE" || s.status === "AWAITING_APPROVAL" || s.status === "PAUSED",
+      ) ??
+      matching[0] ??
+      null
+    );
+  }, [shares, selectedSessionId, activeShareId]);
+
+  const currentSessionShareId = currentSessionShare?.shareId ?? null;
+  const currentSessionGuestSecret = currentSessionShareId
+    ? getOwnerShareSecret(currentSessionShareId)
+    : "";
+  const currentSessionGuestUrl = useMemo(() => {
+    if (!currentSessionShareId) return null;
+    if (latestMintedUrl && latestMintedUrl.includes(currentSessionShareId)) {
       return latestMintedUrl;
     }
-    return buildFullShareUrl(activeShareId, `/s/${activeShareId}`, activeGuestSecret);
-  }, [activeShareId, activeGuestSecret, latestMintedUrl]);
+    return buildFullShareUrl(
+      currentSessionShareId,
+      `/s/${currentSessionShareId}`,
+      currentSessionGuestSecret,
+    );
+  }, [currentSessionShareId, currentSessionGuestSecret, latestMintedUrl]);
+
+  const syncShareSelectionForSession = useCallback(
+    (nextSessionId: string | null) => {
+      if (!nextSessionId) return;
+      const matching = shares.filter((s) => s.discoveredSessionId === nextSessionId);
+      const preferred =
+        matching.find(
+          (s) => s.status === "ACTIVE" || s.status === "AWAITING_APPROVAL" || s.status === "PAUSED",
+        ) ?? matching[0];
+      if (preferred) {
+        setActiveShareId(preferred.shareId);
+      } else {
+        setSplitPreviewOpen(false);
+      }
+    },
+    [shares],
+  );
 
   const handleSelectEngine = useCallback(
     (nextEngine: AgentEngineId | "ALL") => {
@@ -272,11 +324,13 @@ export function OwnerStudioView() {
           if (current && current.engine === nextEngine) {
             return prevId;
           }
-          return sessions.find((s) => s.engine === nextEngine)?.id ?? prevId;
+          const nextId = sessions.find((s) => s.engine === nextEngine)?.id ?? prevId;
+          syncShareSelectionForSession(nextId);
+          return nextId;
         });
       }
     },
-    [sessions],
+    [sessions, syncShareSelectionForSession],
   );
   const handleToggleSidebar = useCallback(() => {
     if (window.innerWidth < 1024) {
@@ -314,16 +368,54 @@ export function OwnerStudioView() {
     setPickingMode(false);
   }, []);
 
-  const handleSelectSessionDesktop = useCallback((id: string) => {
-    setSelectedSessionId(id);
-    setPickingMode(false);
-  }, []);
+  const handleSelectSessionDesktop = useCallback(
+    (id: string) => {
+      setSelectedSessionId(id);
+      setPickingMode(false);
+      syncShareSelectionForSession(id);
+    },
+    [syncShareSelectionForSession],
+  );
 
-  const handleSelectSessionMobile = useCallback((id: string) => {
-    setSelectedSessionId(id);
-    setPickingMode(false);
-    setMobileSidebarOpen(false);
-  }, []);
+  const handleSelectSessionMobile = useCallback(
+    (id: string) => {
+      setSelectedSessionId(id);
+      setPickingMode(false);
+      setMobileSidebarOpen(false);
+      syncShareSelectionForSession(id);
+    },
+    [syncShareSelectionForSession],
+  );
+
+  const handleSelectShareFromWatchtower = useCallback(
+    (targetShareId: string) => {
+      setActiveShareId(targetShareId);
+      const matchedShare = shares.find((s) => s.shareId === targetShareId);
+      if (
+        matchedShare &&
+        sessions.some((sess) => sess.id === matchedShare.discoveredSessionId)
+      ) {
+        setSelectedSessionId(matchedShare.discoveredSessionId);
+      }
+    },
+    [shares, sessions],
+  );
+
+  const handleToggleSplitFromWatchtower = useCallback(() => {
+    setSplitPreviewOpen((prev) => {
+      const nextOpen = !prev;
+      if (nextOpen && activeShareId) {
+        const matchedShare = shares.find((s) => s.shareId === activeShareId);
+        if (
+          matchedShare &&
+          sessions.some((sess) => sess.id === matchedShare.discoveredSessionId)
+        ) {
+          setSelectedSessionId(matchedShare.discoveredSessionId);
+        }
+      }
+      return nextOpen;
+    });
+  }, [activeShareId, shares, sessions]);
 
   const handleRescan = useCallback(() => {
     void loadDiscoveryAndShares(true);
@@ -465,8 +557,8 @@ export function OwnerStudioView() {
             totalShareCount={shares.length}
             pendingApprovalCount={pendingApprovalCount}
             offlineFallback={offlineFallback}
-            activeGuestUrl={activeGuestUrl}
-            splitPreviewOpen={splitPreviewOpen}
+            activeGuestUrl={currentSessionGuestUrl}
+            splitPreviewOpen={splitPreviewOpen && Boolean(currentSessionShareId)}
             onToggleSplitPreview={() => setSplitPreviewOpen((prev) => !prev)}
             onOpenShareModal={() => setShareModalOpen(true)}
             onOpenWatchtower={() => setWatchtowerOpen(true)}
@@ -485,12 +577,13 @@ export function OwnerStudioView() {
           />
         </div>
 
-        {splitPreviewOpen && activeShareId && (
+        {splitPreviewOpen && currentSessionShareId && (
           <div className="h-[52dvh] shrink-0 border-t border-slate-200 lg:h-full lg:w-[440px] lg:border-t-0 lg:border-l xl:w-[480px] dark:border-zinc-800">
             <GuestEphemeralPortal
-              shareId={activeShareId}
+              shareId={currentSessionShareId}
               initialSecret={
-                activeGuestUrl?.split("#")[1] ?? getOwnerShareSecret(activeShareId)
+                currentSessionGuestUrl?.split("#")[1] ??
+                getOwnerShareSecret(currentSessionShareId)
               }
               embedded
               onCloseEmbedded={() => setSplitPreviewOpen(false)}
@@ -516,7 +609,11 @@ export function OwnerStudioView() {
         onResetCapsule={() => setApprovedCapsule(sessionDetail?.suggestedCapsule ?? "")}
         minting={minting}
         mintError={mintError}
-        mintedUrl={latestMintedUrl}
+        mintedUrl={
+          latestMintedUrl && currentSessionShareId && latestMintedUrl.includes(currentSessionShareId)
+            ? latestMintedUrl
+            : null
+        }
         onMintShare={handleMintShare}
         onOpenAuditDrawer={() => setWatchtowerOpen(true)}
         onOpenSplitPreview={() => setSplitPreviewOpen(true)}
@@ -527,12 +624,12 @@ export function OwnerStudioView() {
         onClose={() => setWatchtowerOpen(false)}
         shares={shares}
         activeShareId={activeShareId}
-        onSelectShareId={setActiveShareId}
+        onSelectShareId={handleSelectShareFromWatchtower}
         snapshot={watchtowerSnapshot}
         loading={watchtowerLoading}
         latestSecretUrl={latestMintedUrl}
-        splitPreviewOpen={splitPreviewOpen}
-        onToggleSplitPreview={() => setSplitPreviewOpen((prev) => !prev)}
+        splitPreviewOpen={splitPreviewOpen && activeShareId === currentSessionShareId}
+        onToggleSplitPreview={handleToggleSplitFromWatchtower}
         onRevoke={handleRevoke}
         onDecision={handleDecision}
         onWhisper={handleWhisper}

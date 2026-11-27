@@ -1284,6 +1284,7 @@ export function createCYFGateway(
       },
       createdAt: promptTime,
     });
+    broadcastWatchtowerUpdate(shareId);
 
     const runtimeContext: RuntimeInjectedContext = {
       shareId,

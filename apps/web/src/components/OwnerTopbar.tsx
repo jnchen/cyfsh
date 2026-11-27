@@ -72,7 +72,7 @@ export function OwnerTopbar({
             </h1>
             <div className="hidden shrink-0 items-center gap-1.5 sm:flex">
               <EngineBadge engine={session.engine} />
-              {session.workspaceName && (
+              {session.workspaceName && !splitPreviewOpen && (
                 <span className="max-w-[140px] truncate text-xs text-slate-400 dark:text-zinc-500">
                   {session.workspaceName}
                 </span>
