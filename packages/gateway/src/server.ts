@@ -49,7 +49,7 @@ import {
 } from "./crypto-auth.js";
 import { buildHandoffBundle } from "./handoff-builder.js";
 
-export const GATEWAY_VERSION = "0.3.2";
+export const GATEWAY_VERSION = "0.3.3";
 
 export interface DaemonControlConfig {
   token: string;

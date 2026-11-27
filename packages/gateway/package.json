@@ -1,6 +1,6 @@
 {
   "name": "@cyfsh/gateway",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Zero-trust ephemeral collaboration gateway, dual-layer context slicer, and SHA-256 SQLite audit ledger for CYF (cyf.sh).",
   "homepage": "https://cyf.sh",
   "repository": {
