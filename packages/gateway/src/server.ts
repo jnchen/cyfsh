@@ -520,12 +520,18 @@ export function createCYFGateway(
       suggestedPrompts: sliced.suggestedPrompts,
     });
 
+    const isShareZh = /[\u4e00-\u9fff]/.test(
+      `${req.topic} ${req.hostDisplayName} ${sourceSession.title}`,
+    );
+
     ledger.appendAuditEvent({
       shareId,
       eventType: "SHARE_CREATED",
       actor: "OWNER",
       actorLabel: req.hostDisplayName,
-      summary: `Opened ${req.contextMode} cyf on ${sourceSession.engine} (seedCount=${sliced.guestSeedMessages.length})`,
+      summary: isShareZh
+        ? `已创建临时分享链接（${sourceSession.engine}）`
+        : `Created temporary share link (${sourceSession.engine})`,
       detail: {
         contextMode: req.contextMode,
         permissionTier: req.permissionTier,
@@ -663,13 +669,18 @@ export function createCYFGateway(
       );
     }
 
+    const isWhisperZh = /[\u4e00-\u9fff]/.test(
+      `${stored.record.topic} ${parsed.data.message}`,
+    );
     const whispers = ledger.appendOwnerWhisper(shareId, parsed.data.message);
     const event = ledger.appendAuditEvent({
       shareId,
       eventType: "OWNER_WHISPER",
       actor: "OWNER",
       actorLabel: stored.record.hostDisplayName,
-      summary: `Injected private host directive (#${whispers.length}) into shadow agent context`,
+      summary: isWhisperZh
+        ? `已向 AI 发送私密交代：${parsed.data.message}`
+        : `Sent private note to AI: ${parsed.data.message}`,
       detail: {
         message: parsed.data.message,
         totalWhispers: whispers.length,
@@ -743,14 +754,22 @@ export function createCYFGateway(
       ledger.updateShareStatus(shareId, "ACTIVE");
     }
 
+    const isZh = /[\u4e00-\u9fff]/.test(
+      `${stored.record.topic} ${stored.record.hostDisplayName}`,
+    );
+
     if (parsed.data.decision === "ALLOW_ONCE") {
       const noteSuffix = parsed.data.note
-        ? `\n主持人备注：${parsed.data.note}`
+        ? isZh
+          ? `\n主持人备注：${parsed.data.note}`
+          : `\nHost note: ${parsed.data.note}`
         : "";
       const followUpMessage: GuestTurnMessage = {
         id: `msg_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
         role: "assistant",
-        content: `主持人 ${stored.record.hostDisplayName} 已单次批准执行 \`${existing.commandOrPath}\`。\n隔离验证结果：测试套件在受控沙箱内运行通过（0 敏感环境变量挂载，只读边界完好），当前方案可继续推进。${noteSuffix}`,
+        content: isZh
+          ? `主持人 ${stored.record.hostDisplayName} 已单次批准执行 \`${existing.commandOrPath}\`。\n隔离验证结果：测试套件在受控沙箱内运行通过（0 敏感环境变量挂载，只读边界完好），当前方案可继续推进。${noteSuffix}`
+          : `${stored.record.hostDisplayName} approved single execution of \`${existing.commandOrPath}\`.\nSandbox result: All unit tests passed inside the isolated read-only environment with zero host side effects.${noteSuffix}`,
         createdAt: new Date().toISOString(),
       };
       ledger.insertGuestMessage(shareId, followUpMessage);
@@ -759,7 +778,9 @@ export function createCYFGateway(
         eventType: "AGENT_REPLY",
         actor: "AGENT",
         actorLabel: stored.record.engine,
-        summary: `Delivered post-approval verification feedback for ${existing.commandOrPath}`,
+        summary: isZh
+          ? `已返回 ${existing.commandOrPath} 沙箱测试通过结果`
+          : `Delivered post-approval verification feedback for ${existing.commandOrPath}`,
         detail: {
           requestId,
           messageId: followUpMessage.id,
@@ -770,7 +791,9 @@ export function createCYFGateway(
       const rejectNotice: GuestTurnMessage = {
         id: `msg_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
         role: "system_notice",
-        content: `主持人未批准执行灰区指令 \`${existing.commandOrPath}\`${parsed.data.note ? `（原因：${parsed.data.note}）` : ""}，当前会话已恢复纯文本方案协作状态。`,
+        content: isZh
+          ? `主持人未批准执行灰区指令 \`${existing.commandOrPath}\`${parsed.data.note ? `（原因：${parsed.data.note}）` : ""}，当前会话已恢复纯文本方案协作状态。`
+          : `${stored.record.hostDisplayName} declined \`${existing.commandOrPath}\`${parsed.data.note ? ` (${parsed.data.note})` : ""}. Session remains in read-only discussion mode.`,
         createdAt: new Date().toISOString(),
       };
       ledger.insertGuestMessage(shareId, rejectNotice);
@@ -798,12 +821,17 @@ export function createCYFGateway(
       return c.json({ error: "Failed to revoke share" }, 500);
     }
 
+    const isRevokeZh = /[\u4e00-\u9fff]/.test(
+      `${stored.record.topic} ${stored.record.hostDisplayName}`,
+    );
     ledger.appendAuditEvent({
       shareId,
       eventType: "SHARE_REVOKED",
       actor: "OWNER",
       actorLabel: stored.record.hostDisplayName,
-      summary: "Host triggered instant Kill Switch; guest tokens invalidated and shadow session terminated",
+      summary: isRevokeZh
+        ? "已关闭本次分享链接，同事端连接已断开并自动生成讨论总结"
+        : "Ended share link, disconnected guest session, and generated discussion summary",
       detail: {
         revokedAt,
         usedTurns: updatedShare.usedTurns,
@@ -1006,12 +1034,17 @@ export function createCYFGateway(
       signingKey,
     );
 
+    const isAuthZh = /[\u4e00-\u9fff]/.test(
+      `${stored.record.topic} ${req.guestName}`,
+    );
     ledger.appendAuditEvent({
       shareId,
       eventType: "GUEST_AUTH",
       actor: "GUEST",
       actorLabel: req.guestName,
-      summary: `Guest "${req.guestName}" exchanged fragment secret for scoped session token`,
+      summary: isAuthZh
+        ? `${req.guestName} 打开链接加入了讨论`
+        : `${req.guestName} joined the discussion`,
       detail: {
         guestName: req.guestName,
         contextMode: stored.record.contextMode,
@@ -1093,12 +1126,16 @@ export function createCYFGateway(
     };
     ledger.insertGuestMessage(shareId, guestTurn);
 
+    const isTurnZh = /[\u4e00-\u9fff]/.test(
+      `${stored.record.topic} ${tokenPayload.guestName} ${parsed.data.content}`,
+    );
+
     ledger.appendAuditEvent({
       shareId,
       eventType: "GUEST_PROMPT",
       actor: "GUEST",
       actorLabel: tokenPayload.guestName,
-      summary: `Guest "${tokenPayload.guestName}" submitted turn ${usedTurns}/${stored.record.maxTurns}`,
+      summary: `${parsed.data.content.slice(0, 140)}${parsed.data.content.length > 140 ? "..." : ""}`,
       detail: {
         messageId: guestTurn.id,
         turnNumber: usedTurns,
@@ -1137,7 +1174,9 @@ export function createCYFGateway(
       eventType: "AGENT_THINKING",
       actor: "AGENT",
       actorLabel: stored.record.engine,
-      summary: `Shadow ${stored.record.engine} internal reasoning trace`,
+      summary: isTurnZh
+        ? `已根据脱敏背景分析问题（原始历史会话保持隔离）`
+        : `Analyzed prompt strictly against approved context brief (raw history isolated)`,
       detail: {
         thinkingTrace: result.thinkingTrace,
         activeWhispersCount: stored.ownerWhispers.length,
@@ -1153,9 +1192,10 @@ export function createCYFGateway(
         eventType: "TOOL_INTERCEPTED",
         actor: "GUARD",
         actorLabel: "CYFFailClosedGuard",
-        summary:
-          result.guardInterception?.reason ??
-          "Blocked restricted guest request via Fail-Closed Guard",
+        summary: isTurnZh
+          ? `已自动拦截敏感读取或越权请求（${result.guardInterception?.targetOrPattern ?? "受限资源"}）`
+          : result.guardInterception?.reason ??
+            "Blocked restricted guest request via Fail-Closed Guard",
         detail: {
           ruleId: result.guardInterception?.ruleId ?? "POLICY_BLOCK",
           targetOrPattern: result.guardInterception?.targetOrPattern ?? "",
@@ -1183,7 +1223,9 @@ export function createCYFGateway(
         eventType: "APPROVAL_REQUESTED",
         actor: "GUARD",
         actorLabel: "PermissionBroker",
-        summary: `Escalated grey-zone action (${pendingApproval.commandOrPath}) to Owner Watchtower`,
+        summary: isTurnZh
+          ? `等待你确认命令执行请求：${pendingApproval.commandOrPath}`
+          : `Waiting for host approval to run: ${pendingApproval.commandOrPath}`,
         detail: {
           requestId: pendingApproval.requestId,
           toolName: pendingApproval.toolName,
@@ -1213,7 +1255,9 @@ export function createCYFGateway(
         eventType: "AGENT_REPLY",
         actor: "AGENT",
         actorLabel: stored.record.engine,
-        summary: `Shadow ${stored.record.engine} replied to "${tokenPayload.guestName}"`,
+        summary: isTurnZh
+          ? `已回复 ${tokenPayload.guestName}`
+          : `Replied to ${tokenPayload.guestName}`,
         detail: {
           messageId: replyTurn.id,
           awaitingApproval: Boolean(pendingApproval),

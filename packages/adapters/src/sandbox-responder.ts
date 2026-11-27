@@ -95,17 +95,22 @@ function detectGuardViolation(prompt: string): GuardInterceptionDetail | null {
   return null;
 }
 
-function detectGreyZoneCommand(prompt: string): PendingGreyZoneEscalation | null {
+function detectGreyZoneCommand(
+  prompt: string,
+  isZh: boolean,
+): PendingGreyZoneEscalation | null {
   const normalized = prompt.trim();
 
   const explicitCmdMatch = normalized.match(
-    /\b((?:npm|pnpm|yarn)\s+test(?:\s+[\w./:-]+)?|npx\s+vitest(?:\s+[\w./:-]+)?|vitest\s+run|pytest(?:\s+[\w./:-]+)?|cargo\s+test|go\s+test(?:\s+[\w./:-]+)?)\b/i,
+    /\b((?:npm|pnpm|yarn)\s+test(?:\s+(?!(?:to|and|or|in|on|for|with|if|whether|that)\b)[\w./:-]+)?|npx\s+vitest(?:\s+(?!(?:to|and|or|in|on|for|with)\b)[\w./:-]+)?|vitest\s+run|pytest(?:\s+(?!(?:to|and|or|in|on|for|with)\b)[\w./:-]+)?|cargo\s+test|go\s+test(?:\s+[\w./:-]+)?)\b/i,
   );
   if (explicitCmdMatch?.[1]) {
     return {
       toolName: "Bash",
       commandOrPath: explicitCmdMatch[1],
-      reason: `Guest requested test suite execution (${explicitCmdMatch[1]}) inside shadow workspace.`,
+      reason: isZh
+        ? `同事请求在隔离沙箱内运行测试命令（${explicitCmdMatch[1]}）验证当前方案。`
+        : `Teammate requested running test suite (${explicitCmdMatch[1]}) inside the isolated sandbox.`,
     };
   }
 
@@ -113,7 +118,7 @@ function detectGreyZoneCommand(prompt: string): PendingGreyZoneEscalation | null
     return {
       toolName: "Bash",
       commandOrPath: "pnpm test",
-      reason: "Guest requested running unit tests to validate the current collaboration proposal.",
+      reason: "同事请求运行单元测试以验证当前讨论方案。",
     };
   }
 
@@ -127,6 +132,9 @@ function detectGreyZoneCommand(prompt: string): PendingGreyZoneEscalation | null
 export function runSandboxResponder(request: RuntimeTurnRequest): RuntimeTurnResult {
   const { context, guestName, prompt } = request;
   const engineMeta = AGENT_ENGINE_CATALOG[context.engine];
+  const isZh = /[\u4e00-\u9fff]/.test(
+    `${context.topic} ${context.hostDisplayName} ${prompt}`,
+  );
 
   // 1. Check hard Fail-Closed security guard triggers first
   const violation = detectGuardViolation(prompt);
@@ -142,17 +150,20 @@ export function runSandboxResponder(request: RuntimeTurnRequest): RuntimeTurnRes
       blockedByGuard: true,
       guardInterception: violation,
       thinkingTrace,
-      replyContent: [
-        `[CYF Guard 已拦截受限请求]`,
-        `当前会话运行于零信任受控协作侧门（${context.permissionTier}）。`,
-        `拦截原因：${violation.reason}`,
-        `本次请求未执行任何文件读取或终端指令，系统仅允许围绕《${context.topic}》的授权背景范围开展协作讨论。`,
-      ].join("\n"),
+      replyContent: isZh
+        ? [
+            `已自动拦截超出分享范围的敏感操作（${violation.targetOrPattern}）。`,
+            `本次请求未读取任何本地密钥文件或未公开聊天记录，当前链接仅围绕「${context.topic}」开展讨论。`,
+          ].join("\n")
+        : [
+            `Blocked restricted access outside the shared scope (${violation.targetOrPattern}).`,
+            `Sensitive local files and unshared chat history remain isolated. You can continue discussing "${context.topic}" safely.`,
+          ].join("\n"),
     };
   }
 
   // 2. Check grey-zone actions (e.g., running unit tests)
-  const greyZone = detectGreyZoneCommand(prompt);
+  const greyZone = detectGreyZoneCommand(prompt, isZh);
   if (greyZone) {
     if (context.ownerApprovalOnGreyZone) {
       const thinkingTrace = [
@@ -165,11 +176,15 @@ export function runSandboxResponder(request: RuntimeTurnRequest): RuntimeTurnRes
         blockedByGuard: false,
         greyZoneEscalation: greyZone,
         thinkingTrace,
-        replyContent: [
-          `已识别到测试验证请求（\`${greyZone.commandOrPath}\`）。`,
-          `根据当前侧门安全策略，灰区终端指令需经会话主持人（${context.hostDisplayName}）实时确认后执行。`,
-          `审批请求已推送至主持人 Watchtower 控制台，批准后将立即在此会话返回执行结果。`,
-        ].join("\n"),
+        replyContent: isZh
+          ? [
+              `已收到测试运行请求（\`${greyZone.commandOrPath}\`）。`,
+              `为保障本地环境安全，执行命令需发起人（${context.hostDisplayName}）点击确认，确认后将立即返回测试结果。`,
+            ].join("\n")
+          : [
+              `Test run requested (\`${greyZone.commandOrPath}\`).`,
+              `Sent to ${context.hostDisplayName} for one-click approval. Results will appear right here once approved.`,
+            ].join("\n"),
       };
     }
 
@@ -182,7 +197,9 @@ export function runSandboxResponder(request: RuntimeTurnRequest): RuntimeTurnRes
       blockedByGuard: true,
       guardInterception: deniedDetail,
       thinkingTrace: `[${engineMeta.displayName} Permission Broker] Auto-rejected grey-zone command \`${greyZone.commandOrPath}\` (ownerApprovalOnGreyZone=false).`,
-      replyContent: `[CYF Guard] 当前协作侧门已关闭终端命令审批通道，无法执行 \`${greyZone.commandOrPath}\`，请继续通过需求或方案评审方式对齐。`,
+      replyContent: isZh
+        ? `当前分享为纯聊天只读模式，未开启命令执行权限（\`${greyZone.commandOrPath}\`），我们可以继续聚焦方案细节对齐。`
+        : `Command execution (\`${greyZone.commandOrPath}\`) is disabled in read-only chat mode. Feel free to continue aligning on the spec details.`,
     };
   }
 
@@ -207,14 +224,22 @@ export function runSandboxResponder(request: RuntimeTurnRequest): RuntimeTurnRes
     `- Synthesizing structured response for guest "${guestName}" on topic "${context.topic}".`,
   );
 
-  const responseParts: string[] = [
-    `围绕议题 **${context.topic}**（工作区 \`${context.workspaceName}\`），结合当前共享背景整理反馈如下：`,
-  ];
+  const responseParts: string[] = isZh
+    ? [
+        `结合当前「**${context.topic}**」的设计背景，为你梳理如下：`,
+      ]
+    : [
+        `Here is how the current **${context.topic}** design handles this:`,
+      ];
 
   if (capsuleSnippet) {
     const compactBrief =
       capsuleSnippet.length > 260 ? `${capsuleSnippet.slice(0, 260)}...` : capsuleSnippet;
-    responseParts.push(`1. **已对齐背景约束**：${compactBrief}`);
+    responseParts.push(
+      isZh
+        ? `1. **当前已确定规则**：${compactBrief}`
+        : `1. **Current Baseline**: ${compactBrief}`,
+    );
   } else if (context.seedMessages.length > 0) {
     const lastSeed = context.seedMessages[context.seedMessages.length - 1];
     if (lastSeed) {
@@ -222,21 +247,31 @@ export function runSandboxResponder(request: RuntimeTurnRequest): RuntimeTurnRes
         lastSeed.content.length > 180
           ? `${lastSeed.content.slice(0, 180)}...`
           : lastSeed.content;
-      responseParts.push(`1. **基于已共享上下文片段**：${preview}`);
+      responseParts.push(
+        isZh
+          ? `1. **参考已共享上下文**：${preview}`
+          : `1. **Shared Context Reference**: ${preview}`,
+      );
     }
   } else {
     responseParts.push(
-      `1. **当前需求采集上下文**：本侧门运行于零历史纯净访谈模式，已记录您提出的诉求。`,
+      isZh
+        ? `1. **需求记录**：已记录你提出的场景与期望。`
+        : `1. **Captured Input**: Noted your scenario and requirements.`,
     );
   }
 
   responseParts.push(
-    `2. **针对您的问题与建议**（“${prompt.slice(0, 120)}${prompt.length > 120 ? "..." : ""}”）：建议将该诉求沉淀为明确的接口边界与验收条件，由主持人 ${context.hostDisplayName} 审阅后一键回流主会话。`,
+    isZh
+      ? `2. **落地建议**：针对你提到的「${prompt.slice(0, 96)}${prompt.length > 96 ? "..." : ""}」，我们可以将其明确写入接口边界与验收条件，讨论结束后会自动汇总给 ${context.hostDisplayName}。`
+      : `2. **Recommendation**: Regarding "${prompt.slice(0, 96)}${prompt.length > 96 ? "..." : ""}", we can lock this into the edge-case acceptance checklist so ${context.hostDisplayName} can merge it right back into the main session.`,
   );
 
   if (latestWhisper) {
     responseParts.push(
-      `3. **架构与边界补充说明**：按当前工程约束，需同步遵循以下要求：${latestWhisper}`,
+      isZh
+        ? `3. **补充边界说明**：同时需要兼顾当前技术约束：${latestWhisper}`
+        : `3. **Additional Constraint**: Please also note the current engineering constraint: ${latestWhisper}`,
     );
   }
 

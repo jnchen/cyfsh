@@ -32,6 +32,7 @@ import {
 import { useI18n } from "../lib/i18n";
 import {
   CyfBrandMark,
+  FormattedMessageText,
   LanguageSwitchButton,
   ThemeSwitchButton,
 } from "./BrandAndBadges";
@@ -631,7 +632,7 @@ export function GuestEphemeralPortal({
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="text-[14px] leading-[1.72] text-slate-800 whitespace-pre-wrap break-words dark:text-zinc-200">
-                    {turn.content}
+                    <FormattedMessageText content={turn.content} />
                   </div>
                   <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-400 dark:text-zinc-500">
                     <span>{m.guest.agentLabel}</span>

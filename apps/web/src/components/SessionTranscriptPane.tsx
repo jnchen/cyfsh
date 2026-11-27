@@ -15,6 +15,7 @@ import {
 } from "@phosphor-icons/react";
 import { formatClockTime } from "../lib/format";
 import { useI18n } from "../lib/i18n";
+import { FormattedMessageText } from "./BrandAndBadges";
 
 export interface SessionTranscriptPaneProps {
   session: DiscoveredSessionDetail | null;
@@ -105,7 +106,7 @@ export function SessionTranscriptPane({
   return (
     <section
       aria-label={m.transcript.ariaLabel}
-      className="relative flex h-full min-w-0 flex-1 flex-col bg-white dark:bg-zinc-950"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white dark:bg-zinc-950"
     >
       {loading ? (
         <div className="mx-auto w-full max-w-3xl space-y-6 px-4 py-8 sm:px-8">
@@ -179,7 +180,7 @@ export function SessionTranscriptPane({
                       {isUser ? (
                         <div className="ml-auto flex max-w-[85%] flex-col items-end sm:max-w-[78%]">
                           <div className="rounded-2xl rounded-tr-sm bg-[#f3f5f8] px-4 py-3 text-[14px] leading-[1.65] text-slate-800 whitespace-pre-wrap break-words dark:bg-zinc-800/90 dark:text-zinc-100">
-                            {msg.content}
+                            <FormattedMessageText content={msg.content} />
                           </div>
                           <div className="mt-1 flex items-center gap-2 px-1 text-[11px] text-slate-400 opacity-0 transition-opacity group-hover:opacity-100 dark:text-zinc-500">
                             {selectable && isChecked && (
@@ -200,7 +201,7 @@ export function SessionTranscriptPane({
                             {isAssistant && <MessageTraceDrawer message={msg} />}
 
                             <div className="text-[14px] leading-[1.72] text-slate-800 whitespace-pre-wrap break-words dark:text-zinc-200">
-                              {msg.content}
+                              <FormattedMessageText content={msg.content} />
                             </div>
 
                             <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-400 opacity-0 transition-opacity group-hover:opacity-100 dark:text-zinc-500">

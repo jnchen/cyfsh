@@ -17,7 +17,7 @@
 
 <br />
 
-![CYF 全流程真机演示动图](./docs/assets/cyf-workflow-demo.gif)
+![CYF 全流程真机演示动图](./docs/assets/zh/cyf-workflow-demo.gif)
 
 </div>
 
@@ -103,17 +103,17 @@ cyf ls --engine claude-code --query 退款       # 按指定引擎与关键词�
 
 ## 3. 核心界面预览（Product Gallery）
 
-| 1. 五引擎本地原生会话发现与脱敏胶囊编排 | 2. Mode B 时间线按条勾选历史片段（Cherry-Pick） |
+| 1. 极简浅色双栏工作台与一键分享弹窗 | 2. 对话流按条自由勾选消息 |
 | :---: | :---: |
-| ![Owner Studio](./docs/assets/01-owner-studio.png) | ![Cherry-Pick Mode](./docs/assets/02-cherry-pick.png) |
-| **3. 同事免装零终端暴露受限对话舱** | **4. 主人端 Live Watchtower 实时审计与灰区审批** |
-| ![Guest Portal](./docs/assets/03-guest-portal.png) | ![Live Watchtower](./docs/assets/04-live-watchtower.png) |
+| ![Owner Studio](./docs/assets/zh/01-owner-studio.png) | ![Cherry-Pick Mode](./docs/assets/zh/02-cherry-pick.png) |
+| **3. 同事端免装极简对话界面** | **4. 实时对话记录与敏感操作一键确认** |
+| ![Guest Portal](./docs/assets/zh/03-guest-portal.png) | ![Live Watchtower](./docs/assets/zh/04-live-watchtower.png) |
 
 <div align="center">
 
-**5. 一键关闭分享（Kill Switch）与 `<cyf-handoff>` 结论回流审阅卡**
+**5. 一键结束分享与讨论总结回流卡（`<cyf-handoff>`）**
 
-![Kill Switch & Merge-Back Handoff](./docs/assets/05-merge-handoff.png)
+![Kill Switch & Merge-Back Handoff](./docs/assets/zh/05-merge-handoff.png)
 
 </div>
 

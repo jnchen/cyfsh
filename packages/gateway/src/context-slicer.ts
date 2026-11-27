@@ -89,22 +89,34 @@ export function sliceSessionContext(
     session.suggestedCapsule.trim(),
   );
 
+  const isZh = /[\u4e00-\u9fff]/.test(
+    `${request.topic} ${request.hostDisplayName} ${session.title}`,
+  );
+
   switch (request.contextMode) {
     case "MODE_A_BLIND_CAPSULE": {
       const capsule =
         sanitizedCapsuleInput ||
         fallbackCapsule ||
-        `围绕《${request.topic}》的脱敏需求背景卡片（原会话历史已物理隔离）。`;
+        (isZh
+          ? `围绕《${request.topic}》的背景摘要（历史对话已隔离隐藏）。`
+          : `Sanitized context brief for "${request.topic}" (prior chat history stays hidden).`);
       return {
         guestSeedMessages: [],
         publicBriefSummary: capsule,
         runtimeApprovedCapsule: capsule,
         runtimeSeedMessages: [],
-        suggestedPrompts: [
-          `请结合当前共享背景，梳理《${request.topic}》的核心边界与待确认项`,
-          `如果我们调整该方案的异常兜底策略，会有哪些接口契约影响？`,
-          `请将我提出的修改建议整理为供主持人审阅的提案清单`,
-        ],
+        suggestedPrompts: isZh
+          ? [
+              `结合当前背景，帮我梳理「${request.topic}」的核心边界与待确认项`,
+              `如果我们调整异常重试与兜底规则，会影响哪些上下游字段？`,
+              `把我们刚对齐的结论整理成一份清晰清单发给发起人`,
+            ]
+          : [
+              `Summarize the key edge cases and open questions for "${request.topic}"`,
+              `What contract changes happen if we adjust the retry and fallback rules?`,
+              `Turn our agreed decisions into a concise checklist for the host`,
+            ],
       };
     }
 
@@ -129,11 +141,17 @@ export function sliceSessionContext(
         publicBriefSummary: brief,
         runtimeApprovedCapsule: sanitizedCapsuleInput,
         runtimeSeedMessages: cherryPicked,
-        suggestedPrompts: [
-          `基于上方公开的几条讨论结论，我想补充一个业务边界场景`,
-          `请帮我核对当前公开片段中的字段定义是否覆盖空值情况`,
-          `请汇总我们的对齐结论并生成待回流摘要`,
-        ],
+        suggestedPrompts: isZh
+          ? [
+              `基于上面勾选的几条结论，我想补充一个业务边界场景`,
+              `帮我核对当前公开片段里的字段定义是否覆盖空值情况`,
+              `汇总我们的讨论结论，生成待确认摘要`,
+            ]
+          : [
+              `Based on the shared messages above, let's check an additional edge case`,
+              `Verify whether the field definitions above handle null or empty states`,
+              `Summarize our aligned decisions for the host`,
+            ],
       };
     }
 
@@ -149,38 +167,57 @@ export function sliceSessionContext(
       const brief =
         sanitizedCapsuleInput ||
         fallbackCapsule ||
-        `深度研发联调分支（工具敏感载荷隐藏：${request.hideToolPayloads ? "已开启" : "已关闭"}）`;
+        (isZh
+          ? `同组联调独立分支（敏感工具输出隐藏：${request.hideToolPayloads ? "已开启" : "已关闭"}）`
+          : `Isolated branch session (sensitive tool output redaction: ${request.hideToolPayloads ? "enabled" : "disabled"})`);
       return {
         guestSeedMessages: forkMessages,
         publicBriefSummary: brief,
         runtimeApprovedCapsule: brief,
         runtimeSeedMessages: forkMessages,
-        suggestedPrompts: [
-          `基于前序排查上下文，请帮我分析当前模块可能的竞态条件`,
-          `如果按该思路重构，能否跑一下单测（npm test）验证回归情况？`,
-          `请总结联调修复建议供主会话合并`,
-        ],
+        suggestedPrompts: isZh
+          ? [
+              `结合前面的排查记录，帮我分析当前模块可能的并发边界`,
+              `如果按这个思路改，能不能跑一下 npm test 验证回归情况？`,
+              `总结一下联调结论，方便合并回主会话`,
+            ]
+          : [
+              `Based on prior debugging turns, check potential race conditions here`,
+              `Can we run npm test in the sandbox to verify regression coverage?`,
+              `Summarize our debugging findings to merge back into the main thread`,
+            ],
       };
     }
 
     case "MODE_D_CLEAN_INTERVIEW": {
       const interviewTemplate =
         sanitizedCapsuleInput ||
-        [
-          `当前会话为针对《${request.topic}》（所属工程：${session.workspaceName}）的零历史需求访谈侧门。`,
-          `请引导协作者依次澄清：1) 核心业务目标与用户痛点；2) 输入输出与边界约束；3) 验收标准与优先级。`,
-        ].join("\n");
+        (isZh
+          ? [
+              `当前正在围绕「${request.topic}」（项目：${session.workspaceName}）收集需求想法。`,
+              `你可以直接向 AI 描述业务目标、使用场景与验收期望。`,
+            ].join("\n")
+          : [
+              `Collecting requirements and feedback for "${request.topic}" (${session.workspaceName}).`,
+              `Share your goals, user scenarios, and acceptance criteria directly below.`,
+            ].join("\n"));
 
       return {
         guestSeedMessages: [],
         publicBriefSummary: interviewTemplate,
         runtimeApprovedCapsule: interviewTemplate,
         runtimeSeedMessages: [],
-        suggestedPrompts: [
-          `我想针对《${request.topic}》提报一个新的业务需求场景`,
-          `请通过结构化提问帮我梳理该功能的验收标准`,
-          `请把我们刚才确认的需求点汇总成结构化 PRD 草案`,
-        ],
+        suggestedPrompts: isZh
+          ? [
+              `我想针对「${request.topic}」补充一个新的业务场景`,
+              `帮我梳理这个功能上线前必须确认的验收标准`,
+              `把我们刚才确认的要点整理成结构化需求摘要`,
+            ]
+          : [
+              `I'd like to propose a new user scenario for "${request.topic}"`,
+              `Help me structure the acceptance criteria before launch`,
+              `Organize our discussion points into a clean spec summary`,
+            ],
       };
     }
   }

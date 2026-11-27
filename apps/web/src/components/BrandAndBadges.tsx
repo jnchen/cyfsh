@@ -159,3 +159,31 @@ export function CopyActionButton({
     </button>
   );
 }
+
+export function FormattedMessageText({ content }: { content: string }) {
+  const tokens = content.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g);
+  return (
+    <>
+      {tokens.map((part, idx) => {
+        if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+          return (
+            <strong key={idx} className="font-semibold text-slate-900 dark:text-zinc-100">
+              {part.slice(2, -2)}
+            </strong>
+          );
+        }
+        if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+          return (
+            <code
+              key={idx}
+              className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[12.5px] text-slate-800 dark:bg-zinc-800 dark:text-zinc-200"
+            >
+              {part.slice(1, -1)}
+            </code>
+          );
+        }
+        return <span key={idx}>{part}</span>;
+      })}
+    </>
+  );
+}

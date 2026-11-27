@@ -17,7 +17,7 @@
 
 <br />
 
-![CYF Live Workflow Demo](./docs/assets/cyf-workflow-demo.gif)
+![CYF Live Workflow Demo](./docs/assets/en/cyf-workflow-demo.gif)
 
 </div>
 
@@ -92,17 +92,17 @@ Your colleague opens the link in any desktop or mobile browser (zero install, in
 
 ## 3. Product Gallery
 
-| 1. Auto-Discovery & Blind Spec Capsule | 2. Mode B Cherry-Pick History Slice |
+| 1. Clean Light Studio & 2-Step Share Modal | 2. Interactive Message Picking in Chat |
 | :---: | :---: |
-| ![Owner Studio](./docs/assets/01-owner-studio.png) | ![Cherry-Pick Mode](./docs/assets/02-cherry-pick.png) |
-| **3. Colleague Zero-Install Portal** | **4. Live Watchtower & Real-Time Approval** |
-| ![Guest Portal](./docs/assets/03-guest-portal.png) | ![Live Watchtower](./docs/assets/04-live-watchtower.png) |
+| ![Owner Studio](./docs/assets/en/01-owner-studio.png) | ![Cherry-Pick Mode](./docs/assets/en/02-cherry-pick.png) |
+| **3. Colleague Zero-Install Chat Portal** | **4. Slide-Over Live Audit & One-Click Approval** |
+| ![Guest Portal](./docs/assets/en/03-guest-portal.png) | ![Live Watchtower](./docs/assets/en/04-live-watchtower.png) |
 
 <div align="center">
 
-**5. Instant Kill Switch & `<cyf-handoff>` Merge-Back Card**
+**5. Instant End Share & Discussion Summary (`<cyf-handoff>`)**
 
-![Merge-Back Review](./docs/assets/05-merge-handoff.png)
+![Merge-Back Review](./docs/assets/en/05-merge-handoff.png)
 
 </div>
 

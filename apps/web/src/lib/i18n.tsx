@@ -410,7 +410,7 @@ const MESSAGES_EN: UiMessages = {
   },
   studio: {
     mintFailedFallback: "Failed to create share link",
-    pickingBanner: (count) => `Check the messages you want your teammate to see (${count} selected)`,
+    pickingBanner: (count) => `${count} message${count === 1 ? "" : "s"} selected`,
     finishPickingBtn: "Done, Create Link",
     cancelPickingBtn: "Cancel",
   },
