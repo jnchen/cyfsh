@@ -17,7 +17,10 @@ import { useI18n } from "../lib/i18n";
 export function CyfBrandMark({ compact = false }: { compact?: boolean }) {
   const { m } = useI18n();
   return (
-    <div className="flex items-center gap-2.5 select-none whitespace-nowrap">
+    <div
+      title="Chat Yourself — stop playing human middleman with your AI"
+      className="flex items-center gap-2.5 select-none whitespace-nowrap"
+    >
       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-emerald-500/40 bg-emerald-950/60 text-emerald-400 shadow-[inset_0_1px_0_rgba(16,185,129,0.2)]">
         <PlugsConnected size={18} weight="duotone" />
       </div>

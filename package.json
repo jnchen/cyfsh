@@ -1,9 +1,9 @@
 {
   "name": "cyfsh-monorepo",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "packageManager": "pnpm@11.5.2",
-  "description": "CYF (Chat Yourself · cyf.sh) — Open an ephemeral, zero-trust collaboration link into local Coding Agent sessions (Claude Code, Codex, OpenCode, Dsh, CodeBuddy).",
+  "description": "Chat Yourself — stop playing human middleman with your AI. Ephemeral, zero-trust collaboration links into local Coding Agent sessions (Claude Code, Codex, OpenCode, Dsh, CodeBuddy).",
   "homepage": "https://cyf.sh",
   "license": "MIT",
   "engines": {

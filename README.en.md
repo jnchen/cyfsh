@@ -2,7 +2,9 @@
 
 # CYF · Chat Yourself
 
-**Stop being a human copy-paste router. Give teammates an ephemeral, zero-trust link to align directly with your Coding Agent.**
+**Chat Yourself — stop playing human middleman with your AI.**
+
+*Open an ephemeral, zero-trust collaboration link into your local Coding Agent sessions — selective history, zero terminal exposure, cryptographic owner audit, and one-click summary merge-back.*
 
 [![npm package](https://img.shields.io/badge/npm-cyfsh-10b981.svg)](#1-installation--quick-start)
 [![Website](https://img.shields.io/badge/web-cyf.sh-059669.svg)](https://cyf.sh)

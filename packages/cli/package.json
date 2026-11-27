@@ -1,7 +1,7 @@
 {
   "name": "cyfsh",
-  "version": "0.1.0",
-  "description": "CYF (Chat Yourself · cyf.sh) CLI & embedded Web Studio — share controlled ephemeral links into local Coding Agent sessions.",
+  "version": "0.1.1",
+  "description": "Chat Yourself — stop playing human middleman with your AI. CLI & embedded Web Studio for sharing ephemeral, zero-trust links into local Coding Agent sessions.",
   "homepage": "https://cyf.sh",
   "repository": {
     "type": "git",

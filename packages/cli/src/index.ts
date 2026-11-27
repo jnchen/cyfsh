@@ -12,7 +12,7 @@ import {
   resolveDiscoveryService,
 } from "./discovery-bridge.js";
 
-export const CLI_VERSION = "0.1.0";
+export const CLI_VERSION = "0.1.1";
 
 export { BuiltinFallbackDiscovery, resolveDiscoveryService };
 
@@ -49,7 +49,7 @@ function detectDefaultStaticWebDir(): string | undefined {
 }
 
 function printHelp(io: CliIoStreams): void {
-  io.stdout(`CYF (Chat Yourself · cyf.sh) CLI v${CLI_VERSION} — Zero-Trust Ephemeral Collaboration Gateway`);
+  io.stdout(`CYF v${CLI_VERSION} — Chat Yourself: stop playing human middleman with your AI`);
   io.stdout("");
   io.stdout("Usage:");
   io.stdout("  npx cyfsh [start] [--port 4780] [--host 127.0.0.1] [--db <path>] [--static-dir <dir>]");

@@ -2,9 +2,9 @@
 
 # CYF · Chat Yourself
 
-**别再当人肉传话筒了 · 给同事一个受控临时链接，让他自己去跟你的 Coding Agent 聊需求**
+**Chat Yourself — stop playing human middleman with your AI.**
 
-*Open an ephemeral, zero-trust collaboration link into your local Coding Agent sessions — selective history, zero terminal exposure, cryptographic owner audit, and one-click summary merge-back.*
+*别再当 AI 的人肉传话筒了 · 给同事一个受控零信任临时链接，让他自己去跟你的 Coding Agent 对齐需求*
 
 [![npm package](https://img.shields.io/badge/npm-cyfsh-10b981.svg)](#1-安装指南直接安装使用)
 [![Website](https://img.shields.io/badge/web-cyf.sh-059669.svg)](https://cyf.sh)
