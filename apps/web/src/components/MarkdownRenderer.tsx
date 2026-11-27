@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { Check, Copy } from "@phosphor-icons/react";
 import { useI18n } from "../lib/i18n";
 
@@ -348,9 +348,9 @@ function renderMarkdownProseChunk(chunk: string, chunkKey: string): ReactNode[] 
 
 /**
  * Protocol-standard GFM Markdown renderer for CYF Canonical Turn blocks.
- * Ensures identical, clean, zero-overflow rendering across Claude Code, Codex, OpenCode, Dsh, and CodeBuddy.
+ * Memoized so Watchtower SSE updates or message checkbox clicks never re-parse unchanged turns.
  */
-export function MarkdownRenderer({
+export const MarkdownRenderer = memo(function MarkdownRenderer({
   content,
   compact = false,
 }: {
@@ -415,4 +415,4 @@ export function MarkdownRenderer({
       {elements}
     </div>
   );
-}
+});

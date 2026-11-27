@@ -29,8 +29,9 @@ const BEARER_TOKEN_PATTERN =
 const ENV_ASSIGNMENT_SECRET_PATTERN =
   /\b([A-Za-z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|API_KEY|APIKEY|ACCESS_TOKEN|AUTH_TOKEN|PRIVATE_KEY|CLIENT_SECRET|DB_PASS|SECRET_KEY)[A-Za-z0-9_]*\s*[:=]\s*)(["']?)([^"'\s,;}{]+)\2/gi;
 
+// Strictly linear O(N) pattern: segment chars exclude '-', preventing any nested quantifier overlap with '----'
 const DELIMITED_ACCOUNT_DUMP_PATTERN =
-  /\b[^\s|-]{2,}----[^\s|-]{2,}----[^\s|-]{2,}(?:----[^\s|]+)*\b/g;
+  /[^\s|-]{2,}(?:----[^\s|-]{2,}){2,}/g;
 
 const INLINE_THINKING_BLOCK_PATTERN =
   /<(?:antml:)?thinking\b[^>]*>[\s\S]*?<\/(?:antml:)?thinking>/gi;
@@ -50,38 +51,48 @@ export function redactSecrets(text: string): string {
     return text;
   }
 
-  let cleaned = text.replace(PEM_PRIVATE_KEY_PATTERN, REDACTED_SECRET_PLACEHOLDER);
+  let cleaned = text.includes("PRIVATE KEY")
+    ? text.replace(PEM_PRIVATE_KEY_PATTERN, REDACTED_SECRET_PLACEHOLDER)
+    : text;
 
-  cleaned = cleaned.replace(
-    DB_CONNECTION_URI_PATTERN,
-    (_full, prefix: string, secret: string, suffix: string) => {
-      if (secret === REDACTED_SECRET_PLACEHOLDER) {
-        return `${prefix}${secret}${suffix}`;
-      }
-      return `${prefix}${REDACTED_SECRET_PLACEHOLDER}${suffix}`;
-    },
-  );
+  if (cleaned.includes("://") && cleaned.includes("@")) {
+    cleaned = cleaned.replace(
+      DB_CONNECTION_URI_PATTERN,
+      (_full, prefix: string, secret: string, suffix: string) => {
+        if (secret === REDACTED_SECRET_PLACEHOLDER) {
+          return `${prefix}${secret}${suffix}`;
+        }
+        return `${prefix}${REDACTED_SECRET_PLACEHOLDER}${suffix}`;
+      },
+    );
+  }
 
   for (const pattern of PREFIXED_TOKEN_PATTERNS) {
     cleaned = cleaned.replace(pattern, REDACTED_SECRET_PLACEHOLDER);
   }
 
-  cleaned = cleaned.replace(
-    BEARER_TOKEN_PATTERN,
-    (_full, prefix: string) => `${prefix}${REDACTED_SECRET_PLACEHOLDER}`,
-  );
+  if (cleaned.includes("Bearer") || cleaned.includes("bearer")) {
+    cleaned = cleaned.replace(
+      BEARER_TOKEN_PATTERN,
+      (_full, prefix: string) => `${prefix}${REDACTED_SECRET_PLACEHOLDER}`,
+    );
+  }
 
-  cleaned = cleaned.replace(
-    ENV_ASSIGNMENT_SECRET_PATTERN,
-    (_full, keyPart: string, quote: string, val: string) => {
-      if (val.includes(REDACTED_SECRET_PLACEHOLDER)) {
-        return `${keyPart}${quote}${val}${quote}`;
-      }
-      return `${keyPart}${quote}${REDACTED_SECRET_PLACEHOLDER}${quote}`;
-    },
-  );
+  if (cleaned.includes("=") || cleaned.includes(":")) {
+    cleaned = cleaned.replace(
+      ENV_ASSIGNMENT_SECRET_PATTERN,
+      (_full, keyPart: string, quote: string, val: string) => {
+        if (val.includes(REDACTED_SECRET_PLACEHOLDER)) {
+          return `${keyPart}${quote}${val}${quote}`;
+        }
+        return `${keyPart}${quote}${REDACTED_SECRET_PLACEHOLDER}${quote}`;
+      },
+    );
+  }
 
-  cleaned = cleaned.replace(DELIMITED_ACCOUNT_DUMP_PATTERN, REDACTED_SECRET_PLACEHOLDER);
+  if (cleaned.includes("----")) {
+    cleaned = cleaned.replace(DELIMITED_ACCOUNT_DUMP_PATTERN, REDACTED_SECRET_PLACEHOLDER);
+  }
 
   return cleaned;
 }

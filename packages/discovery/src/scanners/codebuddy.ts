@@ -413,7 +413,7 @@ export async function prepareCodeBuddyScan(
 
   const allJsonlFiles: string[] = [];
   for (const dir of candidateDirs) {
-    const found = await walkFiles(dir, (_full, name) => name.endsWith(".jsonl"), 4);
+    const found = await walkFiles(dir, (_full, name) => name.endsWith(".jsonl"), 2);
     allJsonlFiles.push(...found);
   }
 

@@ -106,9 +106,14 @@ export function OwnerStudioView() {
       elapsedMs: 0,
     });
     try {
+      let lastProgTs = 0;
       const [overview, ownerShares] = await Promise.all([
         streamDiscoveryOverview(rescan, (prog) => {
-          setScanProgress(prog);
+          const now = performance.now();
+          if (prog.phase === "completed" || now - lastProgTs >= 80) {
+            lastProgTs = now;
+            setScanProgress(prog);
+          }
         }),
         fetchOwnerShares(),
       ]);
@@ -273,28 +278,64 @@ export function OwnerStudioView() {
     },
     [sessions],
   );
-  const handleToggleSidebar = () => {
+  const handleToggleSidebar = useCallback(() => {
     if (window.innerWidth < 1024) {
       setMobileSidebarOpen((prev) => !prev);
     } else {
       setDesktopSidebarOpen((prev) => !prev);
     }
-  };
+  }, []);
 
-  const handleToggleMessage = (msgId: string) => {
+  const handleToggleMessage = useCallback((msgId: string) => {
     setSelectedMessageIds((prev) =>
       prev.includes(msgId) ? prev.filter((id) => id !== msgId) : [...prev, msgId],
     );
-  };
+  }, []);
 
-  const handleSelectAllMessages = () => {
+  const handleSelectAllMessages = useCallback(() => {
     if (!sessionDetail) return;
     setSelectedMessageIds(
       sessionDetail.messages
         .filter((msg) => msg.role === "user" || msg.role === "assistant")
         .map((msg) => msg.id),
     );
-  };
+  }, [sessionDetail]);
+
+  const handleClearSelectedMessages = useCallback(() => {
+    setSelectedMessageIds([]);
+  }, []);
+
+  const handleFinishPicking = useCallback(() => {
+    setPickingMode(false);
+    setShareModalOpen(true);
+  }, []);
+
+  const handleCancelPicking = useCallback(() => {
+    setPickingMode(false);
+  }, []);
+
+  const handleSelectSessionDesktop = useCallback((id: string) => {
+    setSelectedSessionId(id);
+    setPickingMode(false);
+  }, []);
+
+  const handleSelectSessionMobile = useCallback((id: string) => {
+    setSelectedSessionId(id);
+    setPickingMode(false);
+    setMobileSidebarOpen(false);
+  }, []);
+
+  const handleRescan = useCallback(() => {
+    void loadDiscoveryAndShares(true);
+  }, [loadDiscoveryAndShares]);
+
+  const handleCloseDesktopSidebar = useCallback(() => {
+    setDesktopSidebarOpen(false);
+  }, []);
+
+  const handleCloseMobileSidebar = useCallback(() => {
+    setMobileSidebarOpen(false);
+  }, []);
 
   const handleMintShare = async (req: CreateShareRequest): Promise<boolean> => {
     setMintError(null);
@@ -370,12 +411,9 @@ export function OwnerStudioView() {
             searchQuery={searchQuery}
             onSelectEngine={handleSelectEngine}
             onSearchChange={setSearchQuery}
-            onSelectSession={(id) => {
-              setSelectedSessionId(id);
-              setPickingMode(false);
-            }}
-            onRescan={() => void loadDiscoveryAndShares(true)}
-            onCloseSidebar={() => setDesktopSidebarOpen(false)}
+            onSelectSession={handleSelectSessionDesktop}
+            onRescan={handleRescan}
+            onCloseSidebar={handleCloseDesktopSidebar}
           />
         </div>
       )}
@@ -387,7 +425,7 @@ export function OwnerStudioView() {
               initial={reduceMotion ? false : { opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={reduceMotion ? undefined : { opacity: 0 }}
-              onClick={() => setMobileSidebarOpen(false)}
+              onClick={handleCloseMobileSidebar}
               className="fixed inset-0 bg-slate-900/30 backdrop-blur-[1px] dark:bg-black/60"
             />
             <motion.div
@@ -408,13 +446,9 @@ export function OwnerStudioView() {
                 searchQuery={searchQuery}
                 onSelectEngine={handleSelectEngine}
                 onSearchChange={setSearchQuery}
-                onSelectSession={(id) => {
-                  setSelectedSessionId(id);
-                  setPickingMode(false);
-                  setMobileSidebarOpen(false);
-                }}
-                onRescan={() => void loadDiscoveryAndShares(true)}
-                onCloseSidebar={() => setMobileSidebarOpen(false)}
+                onSelectSession={handleSelectSessionMobile}
+                onRescan={handleRescan}
+                onCloseSidebar={handleCloseMobileSidebar}
               />
             </motion.div>
           </div>
@@ -445,14 +479,9 @@ export function OwnerStudioView() {
             selectedMessageIds={selectedMessageIds}
             onToggleMessage={handleToggleMessage}
             onSelectAllMessages={handleSelectAllMessages}
-            onClearSelectedMessages={() => setSelectedMessageIds([])}
-            onFinishPicking={() => {
-              setPickingMode(false);
-              setShareModalOpen(true);
-            }}
-            onCancelPicking={() => {
-              setPickingMode(false);
-            }}
+            onClearSelectedMessages={handleClearSelectedMessages}
+            onFinishPicking={handleFinishPicking}
+            onCancelPicking={handleCancelPicking}
           />
         </div>
 

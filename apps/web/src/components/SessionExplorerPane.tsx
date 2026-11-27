@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import type {
   AgentEngineId,
   DiscoveredSession,
@@ -35,7 +35,7 @@ export interface SessionExplorerPaneProps {
   onCloseSidebar?: () => void;
 }
 
-export function SessionExplorerPane({
+export const SessionExplorerPane = memo(function SessionExplorerPane({
   sessions,
   loading,
   rescanning = false,
@@ -352,4 +352,4 @@ export function SessionExplorerPane({
       </div>
     </aside>
   );
-}
+});

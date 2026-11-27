@@ -1057,5 +1057,13 @@ describe("@cyfsh/discovery — 5-Engine Isolated Native Session Discovery Suite"
     expect(cbV2Detail?.messages[0]?.content).toBe("请核对免密扣款失败后的阶梯重试时间间隔。");
     expect(cbV2Detail?.messages[1]?.content).toContain("1m / 5m / 30m / 2h");
     expect(cbV2Detail?.messages[1]?.thinkingSummary).toContain("微信支付扣款退避窗口");
+
+    // 4. Regression guard: linear-time O(N) secret redaction on pathological multi-'----' lines ending in non-word chars
+    const pathologicalDashDump = `${Array.from({ length: 45 }, (_, i) => `seg${i}`).join("----")}…中文结尾`;
+    const t0 = performance.now();
+    const redactedDump = redactSecrets(pathologicalDashDump);
+    const elapsedMs = performance.now() - t0;
+    expect(redactedDump).toContain("[REDACTED_SECRET]");
+    expect(elapsedMs).toBeLessThan(25);
   });
 });

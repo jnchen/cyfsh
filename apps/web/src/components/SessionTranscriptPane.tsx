@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import type {
   DiscoveredMessage,
   DiscoveredSessionDetail,
@@ -92,7 +92,10 @@ function MessageTraceDrawer({ message }: { message: DiscoveredMessage }) {
   );
 }
 
-export function SessionTranscriptPane({
+const INITIAL_TRANSCRIPT_WINDOW = 80;
+const TRANSCRIPT_WINDOW_STEP = 120;
+
+export const SessionTranscriptPane = memo(function SessionTranscriptPane({
   session,
   loading,
   pickingMode,
@@ -103,7 +106,27 @@ export function SessionTranscriptPane({
   onFinishPicking,
   onCancelPicking,
 }: SessionTranscriptPaneProps) {
-  const { m } = useI18n();
+  const { locale, m } = useI18n();
+  const [renderedTailCount, setRenderedTailCount] = useState(INITIAL_TRANSCRIPT_WINDOW);
+
+  useEffect(() => {
+    setRenderedTailCount(INITIAL_TRANSCRIPT_WINDOW);
+  }, [session?.id]);
+
+  const totalMsgCount = session?.messages.length ?? 0;
+  const hiddenEarlierCount = Math.max(0, totalMsgCount - renderedTailCount);
+
+  const visibleMessages = useMemo(() => {
+    if (!session) return [];
+    if (hiddenEarlierCount === 0) return session.messages;
+    return session.messages.slice(hiddenEarlierCount);
+  }, [session, hiddenEarlierCount]);
+
+  const selectedIdSet = useMemo(
+    () => new Set(selectedMessageIds),
+    [selectedMessageIds],
+  );
+
   const selectableCount =
     session?.messages.filter((msg) => msg.role === "user" || msg.role === "assistant").length ?? 0;
 
@@ -136,10 +159,29 @@ export function SessionTranscriptPane({
         <>
           <div className="flex-1 overflow-x-hidden overflow-y-auto">
             <div className="mx-auto w-full max-w-3xl space-y-6 px-4 pt-6 pb-28 sm:px-8">
-              {session.messages.map((msg, idx) => {
+              {hiddenEarlierCount > 0 && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRenderedTailCount((prev) => prev + TRANSCRIPT_WINDOW_STEP)
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/85 bg-slate-50 px-4 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  >
+                    <span>
+                      {locale.startsWith("zh")
+                        ? `加载更早的对话（还有 ${hiddenEarlierCount} 条）`
+                        : `Load earlier messages (${hiddenEarlierCount} more)`}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {visibleMessages.map((msg, localIdx) => {
+                const idx = hiddenEarlierCount + localIdx;
                 const selectable =
                   pickingMode && (msg.role === "user" || msg.role === "assistant");
-                const isChecked = selectedMessageIds.includes(msg.id);
+                const isChecked = selectedIdSet.has(msg.id);
                 const isUser = msg.role === "user";
                 const isAssistant = msg.role === "assistant";
                 const hasContent = msg.content.trim().length > 0;
@@ -287,4 +329,4 @@ export function SessionTranscriptPane({
       )}
     </section>
   );
-}
+});

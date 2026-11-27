@@ -103,6 +103,10 @@ export class SessionDiscoveryRegistry {
   private readonly fileCache: FileSummaryCache = new Map();
   private readonly sqliteCache: SqliteSummaryCache = new Map();
   private readonly sessionIndexById = new Map<string, DiscoveredSession>();
+  private readonly detailLruCache = new Map<
+    string,
+    { versionKey: string; detail: DiscoveredSessionDetail }
+  >();
 
   private diskCacheLoaded = false;
   private cachedBinaryStatus = new Map<
@@ -311,52 +315,44 @@ export class SessionDiscoveryRegistry {
 
         const summariesByEngine = new Map<AgentEngineId, DiscoveredSession[]>();
         const preparedByEngine = new Map<AgentEngineId, EnginePreparedScan>();
-
         for (const prep of preparedList) {
           preparedByEngine.set(prep.engine, prep);
-          if (!prep.storageDetected || prep.totalItems === 0) {
-            summariesByEngine.set(prep.engine, []);
-            continue;
-          }
-
-          emitProgress({
-            phase: "scanning_sessions",
-            currentEngine: prep.engine,
-            scannedItems,
-            totalItems,
-            discoveredSessions: discoveredCount,
-            percent:
-              totalItems > 0
-                ? Math.min(98, Math.max(5, Math.round((scannedItems / totalItems) * 100)))
-                : 90,
-            elapsedMs: Math.round(performance.now() - startMs),
-          });
-
-          const { summaries, cacheHits } = await prep.runScan((added) => {
-            scannedItems += 1;
-            discoveredCount += added;
-            const now = performance.now();
-            if (now - lastEmitTime >= 25 || scannedItems === totalItems) {
-              lastEmitTime = now;
-              emitProgress({
-                phase: "scanning_sessions",
-                currentEngine: prep.engine,
-                scannedItems,
-                totalItems,
-                discoveredSessions: discoveredCount,
-                percent:
-                  totalItems > 0
-                    ? Math.min(99, Math.max(5, Math.round((scannedItems / totalItems) * 100)))
-                    : 95,
-                elapsedMs: Math.round(now - startMs),
-              });
-            }
-          });
-
-          totalCacheHits += cacheHits;
-          summariesByEngine.set(prep.engine, summaries);
-          this.indexSessions(summaries);
         }
+
+        // Scan all 5 engines concurrently in parallel (overlapping NTFS + SQLite I/O)
+        await Promise.all(
+          preparedList.map(async (prep) => {
+            if (!prep.storageDetected || prep.totalItems === 0) {
+              summariesByEngine.set(prep.engine, []);
+              return;
+            }
+
+            const { summaries, cacheHits } = await prep.runScan((added) => {
+              scannedItems += 1;
+              discoveredCount += added;
+              const now = performance.now();
+              if (now - lastEmitTime >= 40 || scannedItems === totalItems) {
+                lastEmitTime = now;
+                emitProgress({
+                  phase: "scanning_sessions",
+                  currentEngine: prep.engine,
+                  scannedItems,
+                  totalItems,
+                  discoveredSessions: discoveredCount,
+                  percent:
+                    totalItems > 0
+                      ? Math.min(99, Math.max(5, Math.round((scannedItems / totalItems) * 100)))
+                      : 95,
+                  elapsedMs: Math.round(now - startMs),
+                });
+              }
+            });
+
+            totalCacheHits += cacheHits;
+            summariesByEngine.set(prep.engine, summaries);
+            this.indexSessions(summaries);
+          }),
+        );
 
         const hasCustomRoots = Object.keys(this.roots).length > 0;
         const rawNativeFlat = Array.from(summariesByEngine.values()).flat();
@@ -494,18 +490,50 @@ export class SessionDiscoveryRegistry {
       return null;
     }
 
+    const versionKey = `${indexed.updatedAt}:${indexed.messageCount}`;
+    const cachedDetail = this.detailLruCache.get(indexed.id);
+    if (cachedDetail && cachedDetail.versionKey === versionKey) {
+      // Refresh LRU position
+      this.detailLruCache.delete(indexed.id);
+      this.detailLruCache.set(indexed.id, cachedDetail);
+      return cachedDetail.detail;
+    }
+
+    let loadedDetail: DiscoveredSessionDetail | null = null;
     switch (indexed.engine) {
       case "claude-code":
-        return readClaudeSessionDetail(indexed.sourcePath);
+        loadedDetail = await readClaudeSessionDetail(indexed.sourcePath);
+        break;
       case "codex":
-        return readCodexSessionDetail(indexed.sourcePath);
+        loadedDetail = await readCodexSessionDetail(indexed.sourcePath);
+        break;
       case "opencode":
-        return readOpenCodeSessionDetail(indexed.sourcePath, indexed.rawSessionId);
+        loadedDetail = await readOpenCodeSessionDetail(
+          indexed.sourcePath,
+          indexed.rawSessionId,
+        );
+        break;
       case "dsh":
-        return readDshSessionDetail(indexed.sourcePath, indexed.rawSessionId);
+        loadedDetail = await readDshSessionDetail(
+          indexed.sourcePath,
+          indexed.rawSessionId,
+        );
+        break;
       case "codebuddy":
-        return readCodeBuddySessionDetail(indexed.sourcePath);
+        loadedDetail = await readCodeBuddySessionDetail(indexed.sourcePath);
+        break;
     }
+
+    if (loadedDetail) {
+      if (this.detailLruCache.size >= 256) {
+        const oldestKey = this.detailLruCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.detailLruCache.delete(oldestKey);
+        }
+      }
+      this.detailLruCache.set(indexed.id, { versionKey, detail: loadedDetail });
+    }
+    return loadedDetail;
   }
 }
 

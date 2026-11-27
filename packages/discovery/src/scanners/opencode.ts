@@ -134,15 +134,80 @@ export async function computeSqliteSignature(dbPath: string): Promise<string> {
   }
 }
 
+const LARGE_SQLITE_POOL_THRESHOLD_BYTES = 10 * 1024 * 1024;
+const pooledReadOnlyDbs = new Map<
+  string,
+  { db: DatabaseSync; idleTimer: ReturnType<typeof setTimeout>; tableCols: Map<string, Set<string>> }
+>();
+
+function getPooledTableColumns(db: DatabaseSync, dbPath: string, tableName: string): Set<string> {
+  const pooled = pooledReadOnlyDbs.get(dbPath);
+  const cached = pooled?.tableCols.get(tableName);
+  if (cached) {
+    return cached;
+  }
+  const tableCheck = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(tableName) as SqlRow | undefined;
+  const colsSet = new Set<string>();
+  if (tableCheck) {
+    const cols = db.prepare(`PRAGMA table_info("${tableName}")`).all() as SqlRow[];
+    for (const c of cols) {
+      const n = sqlValToString(c.name);
+      if (n) colsSet.add(n);
+    }
+  }
+  pooled?.tableCols.set(tableName, colsSet);
+  return colsSet;
+}
+
 export async function withReadOnlySqlite<T>(
   dbPath: string,
   reader: (db: DatabaseSync) => T,
 ): Promise<T> {
+  const stat = await fsp.stat(dbPath).catch(() => null);
+  const resolvedKey = path.resolve(dbPath);
+
+  // Pool multi-ten-MB / multi-GB production SQLite handles for 15s to avoid re-mapping giant -shm WAL indexes on every click,
+  // while immediately closing small (<10MB) databases so temporary unit-test directories on Windows never hold file locks.
+  if (stat && stat.size >= LARGE_SQLITE_POOL_THRESHOLD_BYTES) {
+    const existing = pooledReadOnlyDbs.get(resolvedKey);
+    if (existing) {
+      clearTimeout(existing.idleTimer);
+      existing.idleTimer = setTimeout(() => {
+        pooledReadOnlyDbs.delete(resolvedKey);
+        try {
+          existing.db.close();
+        } catch {
+          // Ignore
+        }
+      }, 15_000);
+      existing.idleTimer.unref?.();
+      return reader(existing.db);
+    }
+
+    const pooledDb = new DatabaseSync(resolvedKey, { readOnly: true, timeout: 2000 });
+    const idleTimer = setTimeout(() => {
+      pooledReadOnlyDbs.delete(resolvedKey);
+      try {
+        pooledDb.close();
+      } catch {
+        // Ignore
+      }
+    }, 15_000);
+    idleTimer.unref?.();
+    pooledReadOnlyDbs.set(resolvedKey, {
+      db: pooledDb,
+      idleTimer,
+      tableCols: new Map(),
+    });
+    return reader(pooledDb);
+  }
+
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 2000 });
   } catch (openErr) {
-    const stat = await fsp.stat(dbPath).catch(() => null);
     // Never copy multi-hundred-MB databases into tmpdir
     if (!stat || stat.size > 128 * 1024 * 1024) {
       throw openErr;
@@ -179,7 +244,10 @@ export async function withReadOnlySqlite<T>(
   }
 }
 
-function getTableColumns(db: DatabaseSync, tableName: string): Set<string> {
+function getTableColumns(db: DatabaseSync, tableName: string, dbPath?: string): Set<string> {
+  if (dbPath) {
+    return getPooledTableColumns(db, path.resolve(dbPath), tableName);
+  }
   const tableCheck = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
     .get(tableName) as SqlRow | undefined;
@@ -332,6 +400,10 @@ function extractSessionSummariesFromOpenCodeDb(
   }
 
   const summaries: DiscoveredSession[] = [];
+  const samplePartsStmt =
+    partCols.has("session_id") && partCols.has("data")
+      ? db.prepare('SELECT substr("data", 1, 4096) AS data FROM "part" WHERE "session_id" = ? LIMIT 6')
+      : null;
 
   for (const sRow of sessionRows) {
     const rawSessionId = sqlValToString(sRow.id);
@@ -369,11 +441,9 @@ function extractSessionSummariesFromOpenCodeDb(
       explicitTitle = undefined;
     }
 
-    // Touch `part` with LIMIT 6 when session has no real explicit title (or had `New session - ...`)
-    if (!explicitTitle && partCols.has("session_id") && partCols.has("data")) {
-      const sampleParts = db
-        .prepare('SELECT "data" FROM "part" WHERE "session_id" = ? LIMIT 6')
-        .all(rawSessionId) as SqlRow[];
+    // Touch `part` with LIMIT 6 (4KB prefix only) when session has no real explicit title
+    if (!explicitTitle && samplePartsStmt) {
+      const sampleParts = samplePartsStmt.all(rawSessionId) as SqlRow[];
       for (const sp of sampleParts) {
         const pd = parseJsonColumn(sp.data);
         if ((pd?.type === "text" || !pd?.type) && typeof pd?.text === "string" && pd.text.trim()) {
@@ -514,7 +584,7 @@ function parseSingleSessionFromOpenCodeDb(
     sessionCreatedIso,
   );
 
-  const msgCols = getTableColumns(db, "message");
+  const msgCols = getTableColumns(db, "message", dbPath);
   let sMsgRows: SqlRow[] = [];
   if (msgCols.has("session_id")) {
     sMsgRows = db
@@ -541,9 +611,46 @@ function parseSingleSessionFromOpenCodeDb(
     return 0;
   });
 
-  const partCols = getTableColumns(db, "part");
+  const partCols = getTableColumns(db, "part", dbPath);
   let partRows: SqlRow[] = [];
-  if (partCols.has("session_id")) {
+  if (partCols.has("session_id") && partCols.has("data")) {
+    // C-native SQLite json_extract projection: completely avoids reading megabyte-sized `$.state.output`
+    // overflow pages or running JS `JSON.parse()` thousands of times on multi-GB `opencode.db` files!
+    const msgIdCol = partCols.has("message_id")
+      ? 'COALESCE("message_id", json_extract("data", \'$.messageID\'), json_extract("data", \'$.message_id\'))'
+      : 'COALESCE(json_extract("data", \'$.messageID\'), json_extract("data", \'$.message_id\'))';
+    const timeCol = partCols.has("time_created")
+      ? '"time_created"'
+      : partCols.has("created_at")
+        ? '"created_at"'
+        : "0";
+    const typeExpr = partCols.has("type")
+      ? 'COALESCE("type", json_extract("data", \'$.type\'))'
+      : 'json_extract("data", \'$.type\')';
+    const textExpr = partCols.has("text")
+      ? 'COALESCE("text", json_extract("data", \'$.text\'), json_extract("data", \'$.content\'), json_extract("data", \'$.thinking\'))'
+      : 'COALESCE(json_extract("data", \'$.text\'), json_extract("data", \'$.content\'), json_extract("data", \'$.thinking\'))';
+    const toolNameExpr = partCols.has("tool_name")
+      ? 'COALESCE("tool_name", json_extract("data", \'$.tool\'), json_extract("data", \'$.name\'))'
+      : 'COALESCE(json_extract("data", \'$.tool\'), json_extract("data", \'$.name\'))';
+    const toolInputExpr =
+      'substr(COALESCE(json_extract("data", \'$.state.input\'), json_extract("data", \'$.input\'), json_extract("data", \'$.args\')), 1, 1024)';
+
+    partRows = db
+      .prepare(
+        `SELECT
+          ${msgIdCol} AS "message_id",
+          ${timeCol} AS "time_created",
+          ${typeExpr} AS "type",
+          CASE WHEN ${typeExpr} IN ('text', 'reasoning', 'thinking') THEN substr(${textExpr}, 1, 65536) ELSE NULL END AS "text",
+          CASE WHEN ${typeExpr} LIKE 'tool%' THEN ${toolNameExpr} ELSE NULL END AS "tool_name",
+          CASE WHEN ${typeExpr} LIKE 'tool%' THEN ${toolInputExpr} ELSE NULL END AS "tool_input"
+        FROM "part"
+        WHERE "session_id" = ?
+          AND COALESCE(${typeExpr}, 'text') IN ('text', 'reasoning', 'thinking', 'tool', 'tool_use', 'tool-invocation', 'tool_call')`,
+      )
+      .all(targetRawSessionId) as SqlRow[];
+  } else if (partCols.has("session_id")) {
     partRows = db
       .prepare('SELECT * FROM "part" WHERE "session_id" = ?')
       .all(targetRawSessionId) as SqlRow[];

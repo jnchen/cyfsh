@@ -84,16 +84,53 @@ export function parseTimestampToIso(value: unknown, fallbackIso: string): string
 }
 
 /**
- * Safely parses JSONL content line by line, skipping malformed or partially-written lines.
+ * Safely parses JSONL content line by line without allocating a giant `.split()` array.
+ * When `skipHeavyToolOutputs` is enabled, multi-kilobyte `tool_result` / `function_call_output`
+ * stdout dump lines are bypassed in O(1) before `JSON.parse()`.
  */
-export function parseJsonlRecords(rawContent: string): JsonRecord[] {
+export function parseJsonlRecords(
+  rawContent: string,
+  skipHeavyToolOutputs = false,
+): JsonRecord[] {
   const records: JsonRecord[] = [];
-  const lines = rawContent.split(/\r?\n/);
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line || !line.startsWith("{")) {
+  const len = rawContent.length;
+  let pos = 0;
+
+  while (pos < len) {
+    let nl = rawContent.indexOf("\n", pos);
+    if (nl < 0) {
+      nl = len;
+    }
+    let start = pos;
+    let end = nl;
+    pos = nl + 1;
+
+    while (start < end && rawContent.charCodeAt(start) <= 32) {
+      start += 1;
+    }
+    while (end > start && rawContent.charCodeAt(end - 1) <= 32) {
+      end -= 1;
+    }
+
+    if (end <= start || rawContent.charCodeAt(start) !== 123 /* '{' */) {
       continue;
     }
+
+    const lineLen = end - start;
+    const line = rawContent.slice(start, end);
+
+    if (
+      skipHeavyToolOutputs &&
+      lineLen > 2048 &&
+      (line.includes('"tool_result"') ||
+        line.includes('"function_call_output"') ||
+        line.includes('"custom_tool_call_output"')) &&
+      !line.includes('"tool_use"') &&
+      !line.includes('"output_text"')
+    ) {
+      continue;
+    }
+
     try {
       const parsed: unknown = JSON.parse(line);
       if (isJsonRecord(parsed)) {
@@ -132,8 +169,8 @@ function statToIsoDates(stat: fs.Stats): { createdAt: string; updatedAt: string 
  */
 export async function readJsonlSummarySlice(
   filePath: string,
-  headBytes = 98_304,
-  tailBytes = 24_576,
+  headBytes = 32_768,
+  tailBytes = 12_288,
 ): Promise<JsonlSliceResult | null> {
   let fh: fsp.FileHandle | undefined;
   try {
@@ -152,7 +189,7 @@ export async function readJsonlSummarySlice(
       const text = buf.subarray(0, bytesRead).toString("utf8");
       return {
         isComplete: true,
-        records: parseJsonlRecords(text),
+        records: parseJsonlRecords(text, true),
         sampledBytes: bytesRead,
         size,
         mtimeMs: stat.mtimeMs,
@@ -161,7 +198,7 @@ export async function readJsonlSummarySlice(
       };
     }
 
-    // Read head chunk (session_meta, workspace cwd, git branch, initial user prompt)
+    // Read compact 32KB head chunk (session_meta, workspace cwd, git branch, initial user prompt)
     const headBuf = Buffer.allocUnsafe(headBytes);
     const headRes = await fh.read(headBuf, 0, headBytes, 0);
     let headText = headBuf.subarray(0, headRes.bytesRead).toString("utf8");
@@ -170,12 +207,12 @@ export async function readJsonlSummarySlice(
       headText = headText.slice(0, lastHeadNl);
     }
 
-    let headRecords = parseJsonlRecords(headText);
+    let headRecords = parseJsonlRecords(headText, true);
     let totalSampled = headRes.bytesRead;
 
-    // If line 1/2 had a huge embedded blob/context and yielded <= 1 record, expand head once to 384KB
-    if (headRecords.length <= 1 && size > headBytes) {
-      const expandedLen = Math.min(size, 393_216);
+    // If line 1/2 had a huge embedded blob/context and yielded <= 2 records, expand head once to 192KB
+    if (headRecords.length <= 2 && size > headBytes) {
+      const expandedLen = Math.min(size, 196_608);
       const expBuf = Buffer.allocUnsafe(expandedLen);
       const expRes = await fh.read(expBuf, 0, expandedLen, 0);
       let expText = expBuf.subarray(0, expRes.bytesRead).toString("utf8");
@@ -183,11 +220,11 @@ export async function readJsonlSummarySlice(
       if (lastExpNl > 0) {
         expText = expText.slice(0, lastExpNl);
       }
-      headRecords = parseJsonlRecords(expText);
+      headRecords = parseJsonlRecords(expText, true);
       totalSampled = expRes.bytesRead;
     }
 
-    // Read tail chunk for latest turn timestamp & activity
+    // Read compact tail chunk for latest turn timestamp
     const tailOffset = Math.max(0, size - tailBytes);
     const tailBuf = Buffer.allocUnsafe(size - tailOffset);
     const tailRes = await fh.read(tailBuf, 0, tailBuf.length, tailOffset);
@@ -196,7 +233,7 @@ export async function readJsonlSummarySlice(
     if (firstTailNl >= 0) {
       tailText = tailText.slice(firstTailNl + 1);
     }
-    const tailRecords = parseJsonlRecords(tailText);
+    const tailRecords = parseJsonlRecords(tailText, true);
 
     return {
       isComplete: false,
@@ -216,12 +253,12 @@ export async function readJsonlSummarySlice(
 
 /**
  * Bounded full-detail JSONL reader for `getSessionDetail`.
- * Reads files <= 6MB in full; for giant 50MB-600MB rollout logs, reads first 1.5MB + last 3.5MB
- * on clean newline boundaries so V8 never hits ERR_STRING_TOO_LONG and UI loads in <60ms.
+ * Reads files <= 2.5MB in full while bypassing giant `tool_result` stdout dumps before `JSON.parse`;
+ * for giant 50MB-600MB rollout logs, reads first 640KB + last 1.85MB on clean newline boundaries.
  */
 export async function readJsonlDetailBounded(
   filePath: string,
-  maxFullBytes = 6 * 1024 * 1024,
+  maxFullBytes = Math.floor(2.5 * 1024 * 1024),
 ): Promise<{ records: JsonRecord[]; createdAt: string; updatedAt: string } | null> {
   let fh: fsp.FileHandle | undefined;
   try {
@@ -236,10 +273,10 @@ export async function readJsonlDetailBounded(
       const buf = Buffer.allocUnsafe(stat.size);
       const { bytesRead } = await fh.read(buf, 0, stat.size, 0);
       const raw = buf.subarray(0, bytesRead).toString("utf8");
-      return { records: parseJsonlRecords(raw), createdAt, updatedAt };
+      return { records: parseJsonlRecords(raw, true), createdAt, updatedAt };
     }
 
-    const headLen = Math.floor(maxFullBytes * 0.3);
+    const headLen = Math.floor(maxFullBytes * 0.25);
     const tailLen = maxFullBytes - headLen;
 
     const headBuf = Buffer.allocUnsafe(headLen);
@@ -261,7 +298,10 @@ export async function readJsonlDetailBounded(
     }
 
     return {
-      records: [...parseJsonlRecords(headText), ...parseJsonlRecords(tailText)],
+      records: [
+        ...parseJsonlRecords(headText, true),
+        ...parseJsonlRecords(tailText, true),
+      ],
       createdAt,
       updatedAt,
     };
@@ -493,32 +533,39 @@ export function sanitizeAndFilterUserPrompt(rawText: string): string | null {
     }
   }
 
-  // 1. Strip injected XML system envelopes FIRST (before unwrapping <USER_REQUEST> / <user_query>,
-  //    because system reminders can contain literal documentation mentioning `<user_query>`)
-  text = text
-    .replace(/<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi, "")
-    .replace(/<system-reminder\b[^>]*>[\s\S]*$/gi, "")
-    .replace(/<environment_context\b[^>]*>[\s\S]*?<\/environment_context>/gi, "")
-    .replace(/<permissions instructions>[\s\S]*?<\/permissions instructions>/gi, "")
-    .replace(/<collaboration_mode\b[^>]*>[\s\S]*?<\/collaboration_mode>/gi, "")
-    .replace(/<user_instructions\b[^>]*>[\s\S]*?<\/user_instructions>/gi, "")
-    .replace(/<INSTRUCTIONS\b[^>]*>[\s\S]*?<\/INSTRUCTIONS>/gi, "")
-    .replace(/<ADDITIONAL_METADATA\b[^>]*>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "")
-    .replace(/<subagent_notification\b[^>]*>[\s\S]*?<\/subagent_notification>/gi, "")
-    .replace(/^#\s*AGENTS\.md instructions for [^\r\n]+[\r\n]*/gim, "")
-    .trim();
+  // 1. Fast-path: only run XML envelope stripping when '<' is actually present
+  if (text.includes("<")) {
+    text = text
+      .replace(/<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi, "")
+      .replace(/<system-reminder\b[^>]*>[\s\S]*$/gi, "")
+      .replace(/<environment_context\b[^>]*>[\s\S]*?<\/environment_context>/gi, "")
+      .replace(/<permissions instructions>[\s\S]*?<\/permissions instructions>/gi, "")
+      .replace(/<collaboration_mode\b[^>]*>[\s\S]*?<\/collaboration_mode>/gi, "")
+      .replace(/<user_instructions\b[^>]*>[\s\S]*?<\/user_instructions>/gi, "")
+      .replace(/<INSTRUCTIONS\b[^>]*>[\s\S]*?<\/INSTRUCTIONS>/gi, "")
+      .replace(/<ADDITIONAL_METADATA\b[^>]*>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "")
+      .replace(/<subagent_notification\b[^>]*>[\s\S]*?<\/subagent_notification>/gi, "")
+      .trim();
+  }
+  if (text.includes("AGENTS.md")) {
+    text = text.replace(/^#\s*AGENTS\.md instructions for [^\r\n]+[\r\n]*/gim, "").trim();
+  }
 
-  // 2. Unwrap <USER_REQUEST>, <user_query>, and <ce-kanban-message>
-  const userReqMatch =
-    /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(text) ??
-    /<user_query>\s*([\s\S]*?)\s*<\/user_query>/i.exec(text);
-  if (userReqMatch?.[1]) {
-    text = userReqMatch[1].trim();
+  // 2. Unwrap <USER_REQUEST>, <user_query>, and <ce-kanban-message> when '<' is present
+  if (text.includes("<")) {
+    const userReqMatch =
+      /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(text) ??
+      /<user_query>\s*([\s\S]*?)\s*<\/user_query>/i.exec(text);
+    if (userReqMatch?.[1]) {
+      text = userReqMatch[1].trim();
+    }
+    if (text.startsWith("<ce-kanban-message>")) {
+      text = unwrapKanbanMessage(text).trim();
+    }
+    if (text.startsWith("<user_query>") || text.endsWith("</user_query>")) {
+      text = text.replace(/^<user_query>\s*/i, "").replace(/\s*<\/user_query>$/i, "").trim();
+    }
   }
-  if (text.startsWith("<ce-kanban-message>")) {
-    text = unwrapKanbanMessage(text).trim();
-  }
-  text = text.replace(/^<user_query>\s*/i, "").replace(/\s*<\/user_query>$/i, "").trim();
 
   for (const rx of SYNTHETIC_USER_PREFIXES) {
     if (rx.test(text)) {
@@ -531,12 +578,15 @@ export function sanitizeAndFilterUserPrompt(rawText: string): string | null {
 }
 
 export function sanitizeAssistantMarkdown(rawText: string): string {
-  const cleaned = rawText
-    .replace(/^\[调用工具:[^\]]*\]$/gm, "")
-    .replace(/<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  return cleaned;
+  if (!rawText) return "";
+  let cleaned = rawText;
+  if (cleaned.includes("[调用工具:")) {
+    cleaned = cleaned.replace(/^\[调用工具:[^\]]*\]$/gm, "");
+  }
+  if (cleaned.includes("<system-reminder")) {
+    cleaned = cleaned.replace(/<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi, "");
+  }
+  return cleaned.replace(/\n{3,}/g, "\n\n").trim();
 }
 
 function buildCanonicalBlocks(
@@ -576,6 +626,32 @@ export function coalesceCanonicalMessages(
   includeBlocks = true,
 ): DiscoveredMessage[] {
   const normalized: DiscoveredMessage[] = [];
+  // Strictly O(N) linear accumulators per coalesced assistant turn
+  let pendingThinkingChunks: string[] = [];
+  let pendingTextChunks: string[] = [];
+
+  const flushAssistantAt = (target: DiscoveredMessage | undefined) => {
+    if (!target || target.role !== "assistant") return;
+    if (pendingTextChunks.length > 0) {
+      target.content = pendingTextChunks.join("\n\n");
+      pendingTextChunks = [];
+    }
+    if (pendingThinkingChunks.length > 0) {
+      const joined = pendingThinkingChunks.join(" ").slice(0, 1200);
+      const summary = summarizeThinking(joined);
+      if (summary) {
+        target.thinkingSummary = summary;
+      }
+      pendingThinkingChunks = [];
+    }
+    if (includeBlocks) {
+      target.blocks = buildCanonicalBlocks(
+        target.content,
+        target.thinkingSummary,
+        target.toolCalls,
+      );
+    }
+  };
 
   for (const msg of rawMessages) {
     if (msg.role === "system") {
@@ -588,7 +664,9 @@ export function coalesceCanonicalMessages(
         continue;
       }
       const prev = normalized[normalized.length - 1];
-      if (prev && prev.role === "user" && prev.content === cleanUser) {
+      if (prev && prev.role === "assistant") {
+        flushAssistantAt(prev);
+      } else if (prev && prev.role === "user" && prev.content === cleanUser) {
         continue;
       }
       normalized.push({
@@ -603,7 +681,7 @@ export function coalesceCanonicalMessages(
       continue;
     }
 
-    // Assistant step
+    // Assistant step — O(1) amortized append without re-cloning arrays or re-running regexes
     const cleanText = sanitizeAssistantMarkdown(msg.content);
     const stepTools = msg.toolCalls ?? [];
     const stepThinking = msg.thinkingSummary?.trim() || undefined;
@@ -614,55 +692,44 @@ export function coalesceCanonicalMessages(
 
     const prev = normalized[normalized.length - 1];
     if (prev && prev.role === "assistant") {
-      // Merge consecutive assistant steps of the same turn
       if (cleanText) {
-        if (!prev.content) {
-          prev.content = cleanText;
-        } else if (prev.content !== cleanText && !prev.content.endsWith(cleanText)) {
-          prev.content = `${prev.content}\n\n${cleanText}`;
+        const lastTxt = pendingTextChunks[pendingTextChunks.length - 1];
+        if (lastTxt !== cleanText) {
+          pendingTextChunks.push(cleanText);
         }
       }
-      if (stepThinking) {
-        if (!prev.thinkingSummary) {
-          prev.thinkingSummary = stepThinking;
-        } else if (!prev.thinkingSummary.includes(stepThinking)) {
-          prev.thinkingSummary = summarizeThinking(
-            `${prev.thinkingSummary} ${stepThinking}`,
-          );
+      if (stepThinking && pendingThinkingChunks.length < 6) {
+        const lastTh = pendingThinkingChunks[pendingThinkingChunks.length - 1];
+        if (lastTh !== stepThinking) {
+          pendingThinkingChunks.push(stepThinking);
         }
       }
       if (stepTools.length > 0) {
-        prev.toolCalls = [...(prev.toolCalls ?? []), ...stepTools];
+        if (!prev.toolCalls) {
+          prev.toolCalls = [...stepTools];
+        } else {
+          for (const tc of stepTools) {
+            prev.toolCalls.push(tc);
+          }
+        }
       }
       prev.timestamp = msg.timestamp || prev.timestamp;
-      if (includeBlocks) {
-        prev.blocks = buildCanonicalBlocks(
-          prev.content,
-          prev.thinkingSummary,
-          prev.toolCalls,
-        );
-      }
       continue;
     }
 
+    pendingTextChunks = cleanText ? [cleanText] : [];
+    pendingThinkingChunks = stepThinking ? [stepThinking] : [];
     const mergedMsg: DiscoveredMessage = {
       id: msg.id,
       role: "assistant",
       content: cleanText,
       timestamp: msg.timestamp,
-      ...(stepThinking ? { thinkingSummary: stepThinking } : {}),
       ...(stepTools.length > 0 ? { toolCalls: [...stepTools] } : {}),
     };
-    if (includeBlocks) {
-      mergedMsg.blocks = buildCanonicalBlocks(
-        mergedMsg.content,
-        mergedMsg.thinkingSummary,
-        mergedMsg.toolCalls,
-      );
-    }
     normalized.push(mergedMsg);
   }
 
+  flushAssistantAt(normalized[normalized.length - 1]);
   return normalized;
 }
 
@@ -704,13 +771,16 @@ export function finalizeSessionSummary(params: {
   workspacePath: string;
   sourcePath: string;
   messages: DiscoveredMessage[];
+  alreadyCoalesced?: boolean | undefined;
   estimatedMessageCount?: number | undefined;
   fallbackCreatedAt: string;
   fallbackUpdatedAt: string;
   gitBranch?: string | undefined;
   model?: string | undefined;
 }): DiscoveredSession | null {
-  const canonicalMessages = coalesceCanonicalMessages(params.messages, false);
+  const canonicalMessages = params.alreadyCoalesced
+    ? params.messages
+    : coalesceCanonicalMessages(params.messages, false);
   const hasExplicitValidTitle =
     Boolean(params.explicitTitle) && !isPlaceholderSessionTitle(params.explicitTitle);
 
@@ -780,6 +850,7 @@ export function finalizeDiscoveredSession(params: {
   const summary = finalizeSessionSummary({
     ...params,
     messages: canonicalMessages,
+    alreadyCoalesced: true,
   });
   if (!summary) {
     return null;
@@ -886,6 +957,18 @@ export async function isRegularFile(targetPath: string): Promise<boolean> {
   }
 }
 
+const IGNORED_SUBDIR_NAMES = new Set([
+  "subagents",
+  "memory",
+  "tool-results",
+  "artifacts",
+  "logs",
+  "cache",
+  "blobs",
+  "node_modules",
+  ".git",
+]);
+
 export async function walkFiles(
   rootDir: string,
   predicate: (filePath: string, fileName: string) => boolean,
@@ -903,13 +986,21 @@ export async function walkFiles(
     } catch {
       return;
     }
+    const childDirTasks: Promise<void>[] = [];
     for (const entry of entries) {
-      const fullPath = path.join(currentDir, entry.name);
       if (entry.isDirectory()) {
-        await visit(fullPath, depth + 1);
-      } else if (entry.isFile() && predicate(fullPath, entry.name)) {
-        collected.push(fullPath);
+        if (depth < maxDepth && !IGNORED_SUBDIR_NAMES.has(entry.name.toLowerCase())) {
+          childDirTasks.push(visit(path.join(currentDir, entry.name), depth + 1));
+        }
+      } else if (entry.isFile()) {
+        const fullPath = path.join(currentDir, entry.name);
+        if (predicate(fullPath, entry.name)) {
+          collected.push(fullPath);
+        }
       }
+    }
+    if (childDirTasks.length > 0) {
+      await Promise.all(childDirTasks);
     }
   }
 

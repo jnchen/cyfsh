@@ -280,7 +280,7 @@ export async function prepareClaudeScan(
   const jsonlFiles = await walkFiles(
     effectiveDir,
     (_full, name) => name.endsWith(".jsonl") && !name.startsWith("agent-"),
-    4,
+    2,
   );
 
   return {
