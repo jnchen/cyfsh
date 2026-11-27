@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type {
   AuditEvent,
@@ -13,16 +13,20 @@ import {
   ArrowUp,
   CaretDown,
   CaretRight,
+  Check,
   CheckCircle,
   ClockCountdown,
   Columns,
+  DeviceMobile,
   Eye,
   Key,
   LinkSimple,
+  LockKey,
   Prohibit,
   ShieldWarning,
   Sparkle,
   UserCircle,
+  Users,
   WarningOctagon,
   X,
   XCircle,
@@ -207,6 +211,297 @@ function PendingApprovalCard({
           <span>{m.watchtower.reject}</span>
         </button>
       </div>
+    </div>
+  );
+}
+
+type ShareHistoryFilter = "ALL" | "ACTIVE" | "ENDED";
+
+function isShareEndedStatus(status: ShareRecord["status"]): boolean {
+  return status === "REVOKED" || status === "MERGED" || status === "ARCHIVED";
+}
+
+function ShareHistorySelector({
+  shares,
+  selectedShare,
+  onSelectShareId,
+  reduceMotion,
+}: {
+  shares: ShareRecord[];
+  selectedShare: ShareRecord | undefined;
+  onSelectShareId: (shareId: string) => void;
+  reduceMotion: boolean;
+}) {
+  const { locale, m } = useI18n();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [filter, setFilter] = useState<ShareHistoryFilter>("ALL");
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    const handlePointerDown = (ev: PointerEvent) => {
+      if (containerRef.current && !containerRef.current.contains(ev.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+
+    const handleKeyDownCapture = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        setMenuOpen(false);
+      }
+    };
+
+    window.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDownCapture, true);
+    return () => {
+      window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDownCapture, true);
+    };
+  }, [menuOpen]);
+
+  const current = selectedShare ?? shares[0];
+  if (!current) return null;
+
+  const currentIdx = Math.max(
+    0,
+    shares.findIndex((item) => item.shareId === current.shareId),
+  );
+  const activeSharesCount = shares.filter((s) => !isShareEndedStatus(s.status)).length;
+  const endedSharesCount = shares.length - activeSharesCount;
+
+  const visibleShares = shares.filter((item) => {
+    if (filter === "ACTIVE") return !isShareEndedStatus(item.status);
+    if (filter === "ENDED") return isShareEndedStatus(item.status);
+    return true;
+  });
+
+  const currentEnded = isShareEndedStatus(current.status);
+  const currentSelf = current.audience === "SELF_REMOTE";
+  const currentPending = current.status === "AWAITING_APPROVAL";
+
+  return (
+    <div ref={containerRef} className="relative z-20">
+      <button
+        id="watchtower-share-picker-trigger"
+        type="button"
+        aria-label={m.watchtower.channelSelectLabel}
+        aria-haspopup="listbox"
+        aria-expanded={menuOpen}
+        onClick={() => setMenuOpen((prev) => !prev)}
+        className={`group flex w-full items-center justify-between gap-2.5 rounded-2xl border bg-white px-3 py-2.5 text-left shadow-2xs transition-all active:scale-[0.99] dark:bg-zinc-900 ${
+          menuOpen
+            ? "border-blue-500 ring-2 ring-blue-500/15 dark:border-blue-500/80"
+            : "border-slate-200/90 hover:border-slate-300 dark:border-zinc-800 dark:hover:border-zinc-700"
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div
+            className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition-colors ${
+              currentEnded
+                ? "bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400"
+                : currentPending
+                  ? "bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400"
+                  : "bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400"
+            }`}
+          >
+            {currentSelf ? (
+              <DeviceMobile size={15} weight="bold" />
+            ) : (
+              <Users size={15} weight="bold" />
+            )}
+            <span
+              className={`absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-white dark:ring-zinc-900 ${
+                currentEnded
+                  ? "bg-slate-300 dark:bg-zinc-600"
+                  : currentPending
+                    ? "bg-amber-500"
+                    : "bg-emerald-500"
+              }`}
+            />
+          </div>
+
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-xs font-semibold text-slate-900 dark:text-zinc-100">
+                {current.topic}
+              </span>
+              {current.requirePasscode && (
+                <LockKey
+                  size={12}
+                  weight="fill"
+                  className="shrink-0 text-slate-400 dark:text-zinc-500"
+                />
+              )}
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-400">
+              <span>
+                {currentSelf
+                  ? m.watchtower.audienceSelfBadge
+                  : m.watchtower.audienceTeammateBadge}
+              </span>
+              <span className="text-slate-300 dark:text-zinc-700">·</span>
+              <span className="truncate max-w-[110px]">{current.workspaceName}</span>
+              <span className="text-slate-300 dark:text-zinc-700">·</span>
+              <span className="shrink-0">{formatClockTime(current.createdAt)}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600 dark:bg-zinc-800 dark:text-zinc-300">
+            {m.watchtower.historyCountBadge(currentIdx + 1, shares.length)}
+          </span>
+          <CaretDown
+            size={14}
+            weight="bold"
+            className={`text-slate-400 transition-transform duration-150 group-hover:text-slate-600 dark:text-zinc-500 dark:group-hover:text-zinc-300 ${
+              menuOpen ? "rotate-180 text-blue-600 dark:text-blue-400" : ""
+            }`}
+          />
+        </div>
+      </button>
+
+      <AnimatePresence>
+        {menuOpen && (
+          <motion.div
+            initial={reduceMotion ? false : { opacity: 0, y: -6, scale: 0.985 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={reduceMotion ? undefined : { opacity: 0, y: -4, scale: 0.985 }}
+            transition={{ type: "spring", stiffness: 440, damping: 32 }}
+            className="absolute right-0 left-0 mt-1.5 overflow-hidden rounded-2xl border border-slate-200/90 bg-white p-2 shadow-xl shadow-slate-900/10 dark:border-zinc-700/90 dark:bg-zinc-900 dark:shadow-black/50"
+          >
+            {shares.length > 2 && (
+              <div className="mb-1.5 grid grid-cols-3 gap-1 rounded-xl bg-slate-100/90 p-1 dark:bg-zinc-800/80">
+                {(
+                  [
+                    ["ALL", m.watchtower.historyFilterAll(shares.length)],
+                    ["ACTIVE", m.watchtower.historyFilterActive(activeSharesCount)],
+                    ["ENDED", m.watchtower.historyFilterEnded(endedSharesCount)],
+                  ] as const
+                ).map(([key, label]) => {
+                  const activeTab = filter === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setFilter(key)}
+                      className={`rounded-lg py-1 text-[11px] font-medium transition-all ${
+                        activeTab
+                          ? "bg-white text-slate-900 shadow-2xs dark:bg-zinc-950 dark:text-zinc-100"
+                          : "text-slate-500 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div
+              role="listbox"
+              aria-label={m.watchtower.channelSelectLabel}
+              className="max-h-[272px] space-y-1 overflow-y-auto pr-0.5"
+            >
+              {visibleShares.length === 0 ? (
+                <div className="py-5 text-center text-xs text-slate-400 dark:text-zinc-500">
+                  {m.watchtower.emptyFilteredShares}
+                </div>
+              ) : (
+                visibleShares.map((item) => {
+                  const isSelected = item.shareId === current.shareId;
+                  const itemStatus = formatShareStatusLabel(item.status, locale);
+                  const itemSelf = item.audience === "SELF_REMOTE";
+                  const itemEnded = isShareEndedStatus(item.status);
+
+                  return (
+                    <button
+                      key={item.shareId}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      onClick={() => {
+                        onSelectShareId(item.shareId);
+                        setMenuOpen(false);
+                      }}
+                      className={`flex w-full items-start justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left transition-all active:scale-[0.99] ${
+                        isSelected
+                          ? "bg-blue-50/75 ring-1 ring-blue-500/30 dark:bg-blue-950/35 dark:ring-blue-500/40"
+                          : "hover:bg-slate-50 dark:hover:bg-zinc-800/70"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          {itemSelf ? (
+                            <DeviceMobile
+                              size={13}
+                              weight="bold"
+                              className={
+                                itemEnded
+                                  ? "shrink-0 text-slate-400 dark:text-zinc-500"
+                                  : "shrink-0 text-blue-600 dark:text-blue-400"
+                              }
+                            />
+                          ) : (
+                            <Users
+                              size={13}
+                              weight="bold"
+                              className={
+                                itemEnded
+                                  ? "shrink-0 text-slate-400 dark:text-zinc-500"
+                                  : "shrink-0 text-slate-600 dark:text-zinc-300"
+                              }
+                            />
+                          )}
+                          <span
+                            className={`truncate text-xs font-medium ${
+                              isSelected
+                                ? "text-blue-950 dark:text-blue-100"
+                                : itemEnded
+                                  ? "text-slate-600 dark:text-zinc-300"
+                                  : "text-slate-900 dark:text-zinc-100"
+                            }`}
+                          >
+                            {item.topic}
+                          </span>
+                          {item.requirePasscode && (
+                            <LockKey
+                              size={11}
+                              weight="fill"
+                              className="shrink-0 text-slate-400 dark:text-zinc-500"
+                            />
+                          )}
+                        </div>
+
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-400">
+                          <span
+                            className={`rounded-full border px-1.5 py-0 text-[10px] font-medium ${itemStatus.pillClass}`}
+                          >
+                            {itemStatus.label}
+                          </span>
+                          <EngineBadge engine={item.engine} />
+                          <span>{m.watchtower.turnsUsed(item.usedTurns, item.maxTurns)}</span>
+                          <span className="text-slate-300 dark:text-zinc-700">·</span>
+                          <span>{formatClockTime(item.createdAt)}</span>
+                        </div>
+                      </div>
+
+                      {isSelected && (
+                        <span className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-600 text-white">
+                          <Check size={11} weight="bold" />
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -402,18 +697,12 @@ export function LiveWatchtowerPanel({
               <>
                 <div className="space-y-3 border-b border-slate-100 bg-[#f7f8fa] p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
                   {shares.length > 1 && (
-                    <select
-                      aria-label={m.watchtower.channelSelectLabel}
-                      value={share?.shareId ?? ""}
-                      onChange={(e) => onSelectShareId(e.target.value)}
-                      className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                    >
-                      {shares.map((item) => (
-                        <option key={item.shareId} value={item.shareId}>
-                          {item.topic} ({formatShareStatusLabel(item.status, locale).label})
-                        </option>
-                      ))}
-                    </select>
+                    <ShareHistorySelector
+                      shares={shares}
+                      selectedShare={share}
+                      onSelectShareId={onSelectShareId}
+                      reduceMotion={reduceMotion}
+                    />
                   )}
 
                   {share && resolvedShareUrl && !isClosed && (

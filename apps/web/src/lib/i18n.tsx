@@ -133,6 +133,13 @@ export interface UiMessages {
     emptyTitle: string;
     emptyDesc: string;
     channelSelectLabel: string;
+    historyCountBadge: (idx: number, total: number) => string;
+    historyFilterAll: (count: number) => string;
+    historyFilterActive: (count: number) => string;
+    historyFilterEnded: (count: number) => string;
+    audienceSelfBadge: string;
+    audienceTeammateBadge: string;
+    emptyFilteredShares: string;
     secretLinkTitle: string;
     copySecretLink: string;
     linkCopied: string;
@@ -343,7 +350,14 @@ const MESSAGES_ZH: UiMessages = {
     drawerTitle: "分享管理与实时记录",
     emptyTitle: "还没有正在进行的分享",
     emptyDesc: "在任意会话右上角点击「分享给同事」即可生成临时链接。",
-    channelSelectLabel: "切换分享链接",
+    channelSelectLabel: "切换分享记录",
+    historyCountBadge: (idx, total) => `${idx} / ${total}`,
+    historyFilterAll: (count) => `全部 (${count})`,
+    historyFilterActive: (count) => `进行中 (${count})`,
+    historyFilterEnded: (count) => `已结束 (${count})`,
+    audienceSelfBadge: "本人远程",
+    audienceTeammateBadge: "同事协作",
+    emptyFilteredShares: "当前筛选下暂无分享记录",
     secretLinkTitle: "同事访问链接",
     copySecretLink: "复制链接",
     linkCopied: "已复制链接",
@@ -564,7 +578,14 @@ const MESSAGES_EN: UiMessages = {
     drawerTitle: "Active Shares & Live Audit",
     emptyTitle: "No active shares yet",
     emptyDesc: "Click 'Share with Teammate' on any session to create a temporary link.",
-    channelSelectLabel: "Active Link",
+    channelSelectLabel: "Switch Share Record",
+    historyCountBadge: (idx, total) => `${idx} / ${total}`,
+    historyFilterAll: (count) => `All (${count})`,
+    historyFilterActive: (count) => `Active (${count})`,
+    historyFilterEnded: (count) => `Ended (${count})`,
+    audienceSelfBadge: "Self Remote",
+    audienceTeammateBadge: "Teammate",
+    emptyFilteredShares: "No share records in this filter",
     secretLinkTitle: "Teammate Link",
     copySecretLink: "Copy Link",
     linkCopied: "Copied",
