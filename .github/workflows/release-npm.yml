@@ -35,7 +35,7 @@ permissions:
 
 jobs:
   publish-npm:
-    name: Build, Test & Publish @cyf/* to npm
+    name: Build, Test & Publish @cyfsh/* + cyfsh to npm
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -62,7 +62,7 @@ jobs:
           pnpm typecheck
           pnpm test
 
-      - name: Publish @cyf/* packages in topological order
+      - name: Publish @cyfsh/* + cyfsh packages in topological order
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_DIST_TAG: ${{ inputs.dist_tag || 'latest' }}

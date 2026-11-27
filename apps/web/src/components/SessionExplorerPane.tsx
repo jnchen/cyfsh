@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { AgentEngineId, DiscoveredSession } from "@cyf/protocol";
+import type { AgentEngineId, DiscoveredSession } from "@cyfsh/protocol";
 import {
   ChatCenteredText,
   FolderSimple,

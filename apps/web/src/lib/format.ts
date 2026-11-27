@@ -6,7 +6,7 @@ import {
   type DiscoveredSession,
   type PermissionTier,
   type ShareStatus,
-} from "@cyf/protocol";
+} from "@cyfsh/protocol";
 
 export type Locale = "zh-CN" | "en";
 

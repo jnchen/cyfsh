@@ -1,7 +1,13 @@
 {
-  "name": "@cyf/protocol",
+  "name": "@cyfsh/protocol",
   "version": "0.1.0",
-  "description": "Shared Zod schemas, engine descriptors, and zero-trust collaboration DTO contracts for CYF (Chat Yourself).",
+  "description": "Shared Zod schemas, engine descriptors, and zero-trust collaboration DTO contracts for CYF (Chat Yourself · cyf.sh).",
+  "homepage": "https://cyf.sh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cyfsh/cyf.git",
+    "directory": "packages/protocol"
+  },
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -23,6 +29,7 @@
   },
   "keywords": [
     "cyf",
+    "cyfsh",
     "chat-yourself",
     "coding-agent",
     "claude-code",

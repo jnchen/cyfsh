@@ -56,7 +56,7 @@ afterEach(() => {
   }
 });
 
-describe("@cyf/adapters — 5-Engine Launch Specs", () => {
+describe("@cyfsh/adapters — 5-Engine Launch Specs", () => {
   it("builds ClaudeCodeAdapter stream-json + --strict-mcp-config specs and only forks in Mode C", () => {
     const adapter = new ClaudeCodeAdapter();
 
@@ -183,7 +183,7 @@ describe("@cyf/adapters — 5-Engine Launch Specs", () => {
   });
 });
 
-describe("@cyf/adapters — Real Fail-Closed Hook Execution & Sandbox Triggers", () => {
+describe("@cyfsh/adapters — Real Fail-Closed Hook Execution & Sandbox Triggers", () => {
   it("enforces Exit Code 2 on malformed JSON, path traversal, sensitive files, and unauthorized writes", () => {
     const ws = createTempWorkspace();
     const guardOutDir = path.join(ws, ".guard-test");

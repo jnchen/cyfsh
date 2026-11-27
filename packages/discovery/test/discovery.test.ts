@@ -13,7 +13,7 @@ import {
   SessionDiscoveryRegistry,
 } from "../src/index.js";
 
-describe("@cyf/discovery — 5-Engine Isolated Native Session Discovery Suite", () => {
+describe("@cyfsh/discovery — 5-Engine Isolated Native Session Discovery Suite", () => {
   let sandboxDir = "";
   let isolatedRoots: NonNullable<DiscoveryOptions["roots"]> = {};
 

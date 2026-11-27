@@ -7,11 +7,11 @@ import type {
   GuestSeedMessage,
   GuestTurnMessage,
   PermissionTier,
-} from "@cyf/protocol";
+} from "@cyfsh/protocol";
 
 /**
- * Structural port decoupling @cyf/gateway & @cyf/adapters from
- * concrete local session discovery implementations (@cyf/discovery).
+ * Structural port decoupling @cyfsh/gateway & @cyfsh/adapters from
+ * concrete local session discovery implementations (@cyfsh/discovery).
  */
 export interface SessionDiscoveryPort {
   getEngineHealth(): Promise<EngineHealthStatus[]>;

@@ -1,7 +1,13 @@
 {
-  "name": "@cyf/discovery",
+  "name": "@cyfsh/discovery",
   "version": "0.1.0",
-  "description": "Zero-wrapper local native session discovery across Claude Code, Codex, OpenCode, Dsh, and CodeBuddy for CYF.",
+  "description": "Zero-wrapper local native session discovery across Claude Code, Codex, OpenCode, Dsh, and CodeBuddy for CYF (cyf.sh).",
+  "homepage": "https://cyf.sh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cyfsh/cyf.git",
+    "directory": "packages/discovery"
+  },
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -23,6 +29,7 @@
   },
   "keywords": [
     "cyf",
+    "cyfsh",
     "chat-yourself",
     "session-discovery",
     "claude-code",
@@ -36,7 +43,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@cyf/protocol": "workspace:*",
+    "@cyfsh/protocol": "workspace:*",
     "fzstd": "^0.1.1"
   }
 }

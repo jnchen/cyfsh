@@ -1,4 +1,4 @@
-import type { AgentEngineId, EngineHealthStatus } from "@cyf/protocol";
+import type { AgentEngineId, EngineHealthStatus } from "@cyfsh/protocol";
 import {
   ArrowSquareOut,
   ArrowsClockwise,

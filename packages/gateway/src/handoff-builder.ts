@@ -4,7 +4,7 @@ import type {
   HandoffBundle,
   PendingPermissionRequest,
   ShareRecord,
-} from "@cyf/protocol";
+} from "@cyfsh/protocol";
 
 function escapeXml(value: string): string {
   return value

@@ -6,7 +6,7 @@ import type {
   PendingPermissionRequest,
   ShareRecord,
   WatchtowerSnapshot,
-} from "@cyf/protocol";
+} from "@cyfsh/protocol";
 import {
   Archive,
   ArrowSquareOut,

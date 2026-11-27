@@ -7,8 +7,8 @@ import {
   type DiscoveredSession,
   type DiscoveredSessionDetail,
   type EngineHealthStatus,
-} from "@cyf/protocol";
-import type { SessionDiscoveryPort } from "@cyf/gateway";
+} from "@cyfsh/protocol";
+import type { SessionDiscoveryPort } from "@cyfsh/gateway";
 
 function findBinaryOnPath(binaryName: string): string | undefined {
   const pathEnv = process.env["PATH"] ?? "";
@@ -183,12 +183,12 @@ function isSessionDiscoveryPort(candidate: unknown): candidate is SessionDiscove
 }
 
 /**
- * Dynamically binds `@cyf/discovery` when implemented, or gracefully
+ * Dynamically binds `@cyfsh/discovery` when implemented, or gracefully
  * falls back to `BuiltinFallbackDiscovery` when running standalone.
  */
 export async function resolveDiscoveryService(): Promise<SessionDiscoveryPort> {
   try {
-    const discoveryModuleId = "@cyf/" + "discovery";
+    const discoveryModuleId = "@cyfsh/" + "discovery";
     const mod = (await import(discoveryModuleId)) as Record<string, unknown>;
 
     const isolatedDemo = process.env["CYF_ISOLATED_DEMO"] === "1";

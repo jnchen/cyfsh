@@ -4,7 +4,8 @@
 
 **Stop being a human copy-paste router. Give teammates an ephemeral, zero-trust link to align directly with your Coding Agent.**
 
-[![npm package](https://img.shields.io/badge/npm-%40cyf%2Fcli-10b981.svg)](#1-installation--quick-start)
+[![npm package](https://img.shields.io/badge/npm-cyfsh-10b981.svg)](#1-installation--quick-start)
+[![Website](https://img.shields.io/badge/web-cyf.sh-059669.svg)](https://cyf.sh)
 [![Node.js >= 22.5](https://img.shields.io/badge/Node.js-%3E%3D22.5%20(native%20sqlite)-18181b.svg)](#1-installation--quick-start)
 [![i18n](https://img.shields.io/badge/i18n-English%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-059669.svg)](#2-usage-guide-3-minute-walkthrough)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](./LICENSE)
@@ -24,7 +25,7 @@
 
 Specs, PRDs, and edge-case rules are increasingly drafted and iterated inside local Coding Agents (**Claude Code**, **Codex**, **OpenCode**, **Dsh**, **CodeBuddy**). Yet whenever a PM, designer, or frontend/backend colleague needs to align on details, **you end up relaying messages back and forth between chat apps and your terminal**.
 
-**CYF (Chat Yourself)** lets you mint a temporary, revocable browser link from any existing local session:
+**CYF (`cyf.sh` · Chat Yourself)** lets you mint a temporary, revocable browser link from any existing local session:
 - **Zero-Wrapper Native Session Discovery**: Scans your existing local disk sessions across all 5 Coding Agents in `<100ms` — keep using your favorite CLI directly without wrappers.
 - **Dual-Layer Context Slicing ($H_{\text{view}}$ vs $C_{\text{runtime}}$)**: Hide raw history (**Mode A**) or cherry-pick specific messages (**Mode B**) while seeding a clean shadow session with an owner-approved **Sanitized Spec Capsule** — physically immune to prompt-extraction of unshared history.
 - **Zero-Install Bilingual Portal & 3 Defense Lines**: Colleagues open `/s/:shareId#<secret>` in any desktop or mobile browser (with built-in **`中文 / EN`** language switching), backed by `--strict-mcp-config` credential stripping and Fail-Closed `PreToolUse` (`Exit Code 2`) guardrails.
@@ -40,14 +41,14 @@ Specs, PRDs, and edge-case rules are increasingly drafted and iterated inside lo
 ### Option A: Zero-Install Launch via `npx` (Fastest)
 
 ```bash
-npx @cyf/cli start
+npx cyfsh
 ```
 
-### Option B: Global CLI Installation (Recommended)
+### Option B: Global CLI Installation (Recommended — installs both `cyf` and `cyfsh` commands)
 
 ```bash
-# Install globally with npm (or: pnpm add -g @cyf/cli)
-npm install -g @cyf/cli
+# Install globally with npm (or: pnpm add -g cyfsh)
+npm install -g cyfsh
 
 # Launch CYF Studio & local zero-trust gateway from anywhere
 cyf start
@@ -56,6 +57,7 @@ cyf start
 ### CLI Reference
 
 ```bash
+npx cyfsh                                      # Zero-install launch of CYF Web Studio & Gateway
 cyf start                                      # Start CYF Web Studio & Gateway (default http://127.0.0.1:4780)
 cyf start --host 0.0.0.0 --port 4780           # Bind to LAN interface for colleagues on the same network
 cyf doctor                                     # Inspect local installation & session storage across all 5 engines
@@ -68,7 +70,7 @@ cyf ls --engine claude-code --query webhook    # Filter discovered local session
 ## 2. Usage Guide (3-Minute Walkthrough)
 
 ### Step 1: Open CYF Studio
-After running `cyf start` (or `npx @cyf/cli start`), open **`http://127.0.0.1:4780`** in your browser.
+After running `npx cyfsh` (or `cyf start`), open **`http://127.0.0.1:4780`** in your browser.
 > Both Owner Studio and Colleague Portal auto-detect your browser locale and include a **`中文 / EN`** toggle in the top bar (as well as `?lang=en` / `?lang=zh` URL overrides).
 
 ### Step 2: Select a Session & Mint an Ephemeral Link
@@ -123,7 +125,7 @@ Your colleague opens the link in any desktop or mobile browser (zero install, in
 ## 5. Architecture Docs & Automated npm Release (CI/CD)
 
 - **CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml))**: Runs cross-OS (`ubuntu` / `macos` / `windows`) build, strict typecheck, test suite, and `release:dry-run` tarball verification on every push and PR.
-- **Automated npm Publish ([`.github/workflows/release-npm.yml`](./.github/workflows/release-npm.yml))**: Configure `NPM_TOKEN` in **GitHub Settings → Secrets → Actions** (or npm OIDC Trusted Publishing), then push a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or run the **Release to npm** workflow manually to embed the compiled Web Studio into `@cyf/cli` and publish `@cyf/*` in topological order.
+- **Automated npm Publish ([`.github/workflows/release-npm.yml`](./.github/workflows/release-npm.yml))**: Configure `NPM_TOKEN` in **GitHub Settings → Secrets → Actions** (or npm OIDC Trusted Publishing), then push a version tag (`git tag v0.1.0 && git push origin v0.1.0`) or run the **Release to npm** workflow manually to embed the compiled Web Studio into `cyfsh` and publish `@cyfsh/*` + `cyfsh` in topological order.
 
 ---
 
@@ -133,7 +135,7 @@ To clone the repository, customize CYF locally, or contribute to the codebase, i
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/<your-org>/cyf.git
+git clone https://github.com/cyfsh/cyf.git
 cd cyf
 
 # 2. Install workspace dependencies
@@ -147,13 +149,14 @@ pnpm start
 
 ```bash
 pnpm start              # Auto-build (if needed) and start CYF Studio + Gateway
-pnpm dev                # Run Gateway watch mode + Vite HMR dev server in parallel
+pnpm dev                # Start local development server
 pnpm doctor             # Run 5-engine health check directly from source
 pnpm sessions           # List discovered local sessions directly from source
 pnpm build              # Production build for all packages + Vite Web Studio
 pnpm typecheck          # Strict TypeScript 5.8 check across all packages (zero `any`)
 pnpm test               # Run Vitest unit & security integration test suites
-pnpm release:dry-run    # Verify topological @cyf/* npm tarballs & embedded Web Studio bundle
+pnpm release:dry-run    # Verify topological @cyfsh/* + cyfsh npm tarballs & embedded Web Studio bundle
+pnpm release:publish    # Publish @cyfsh/* + root `cyfsh` packages to npmjs.org in topological order
 ```
 
 ## License

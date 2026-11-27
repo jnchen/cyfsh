@@ -2,7 +2,7 @@ import type {
   AgentEngineId,
   DiscoveredMessage,
   DiscoveredSessionDetail,
-} from "@cyf/protocol";
+} from "@cyfsh/protocol";
 import { buildSanitizedCapsule } from "./sanitizer.js";
 
 interface RawSampleSeed {

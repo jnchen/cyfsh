@@ -1,4 +1,4 @@
-import { AGENT_ENGINE_CATALOG } from "@cyf/protocol";
+import { AGENT_ENGINE_CATALOG } from "@cyfsh/protocol";
 import type {
   GuardInterceptionDetail,
   PendingGreyZoneEscalation,

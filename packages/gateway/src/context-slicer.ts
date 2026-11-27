@@ -3,7 +3,7 @@ import type {
   DiscoveredMessage,
   DiscoveredSessionDetail,
   GuestSeedMessage,
-} from "@cyf/protocol";
+} from "@cyfsh/protocol";
 
 export interface SlicedShareContext {
   /**

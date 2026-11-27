@@ -4,7 +4,7 @@ import type {
   CreateShareRequest,
   DiscoveredSessionDetail,
   PermissionTier,
-} from "@cyf/protocol";
+} from "@cyfsh/protocol";
 import {
   ArrowsCounterClockwise,
   CheckCircle,

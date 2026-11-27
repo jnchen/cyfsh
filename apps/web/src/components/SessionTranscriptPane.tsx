@@ -3,7 +3,7 @@ import type {
   ContextMode,
   DiscoveredMessage,
   DiscoveredSessionDetail,
-} from "@cyf/protocol";
+} from "@cyfsh/protocol";
 import {
   CaretDown,
   CaretRight,

@@ -1,4 +1,4 @@
-import type { DiscoveredMessage } from "@cyf/protocol";
+import type { DiscoveredMessage } from "@cyfsh/protocol";
 
 export const REDACTED_SECRET_PLACEHOLDER = "[REDACTED_SECRET]";
 

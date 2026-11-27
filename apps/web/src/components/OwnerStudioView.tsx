@@ -10,7 +10,7 @@ import type {
   MergeResolution,
   ShareRecord,
   WatchtowerSnapshot,
-} from "@cyf/protocol";
+} from "@cyfsh/protocol";
 import { Broadcast, PlusCircle } from "@phosphor-icons/react";
 import {
   createOwnerShare,

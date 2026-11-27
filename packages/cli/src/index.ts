@@ -2,11 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { AgentEngineIdSchema, type AgentEngineId } from "@cyf/protocol";
+import { AgentEngineIdSchema, type AgentEngineId } from "@cyfsh/protocol";
 import {
   startCyfGatewayServer,
   type SessionDiscoveryPort,
-} from "@cyf/gateway";
+} from "@cyfsh/gateway";
 import {
   BuiltinFallbackDiscovery,
   resolveDiscoveryService,
@@ -49,9 +49,10 @@ function detectDefaultStaticWebDir(): string | undefined {
 }
 
 function printHelp(io: CliIoStreams): void {
-  io.stdout(`CYF (Chat Yourself) CLI v${CLI_VERSION} — Zero-Trust Ephemeral Collaboration Gateway`);
+  io.stdout(`CYF (Chat Yourself · cyf.sh) CLI v${CLI_VERSION} — Zero-Trust Ephemeral Collaboration Gateway`);
   io.stdout("");
   io.stdout("Usage:");
+  io.stdout("  npx cyfsh [start] [--port 4780] [--host 127.0.0.1] [--db <path>] [--static-dir <dir>]");
   io.stdout("  cyf start [--port 4780] [--host 127.0.0.1] [--db <path>] [--static-dir <dir>]");
   io.stdout("  cyf ls [--engine <claude-code|codex|opencode|dsh|codebuddy>] [--query <text>]");
   io.stdout("  cyf doctor");

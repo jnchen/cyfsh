@@ -21,7 +21,7 @@ import {
   type PendingPermissionRequest,
   type ShareRecord,
   type WatchtowerSnapshot,
-} from "@cyf/protocol";
+} from "@cyfsh/protocol";
 
 function pseudoSha256Hex(input: string): string {
   let h1 = 0xdeadbeef ^ input.length;

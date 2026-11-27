@@ -7,7 +7,7 @@ import type {
   DiscoveredSession,
   DiscoveredSessionDetail,
   DiscoveredToolCallSummary,
-} from "@cyf/protocol";
+} from "@cyfsh/protocol";
 import { buildSanitizedCapsule, redactSecrets } from "../sanitizer.js";
 
 export type JsonRecord = Record<string, unknown>;

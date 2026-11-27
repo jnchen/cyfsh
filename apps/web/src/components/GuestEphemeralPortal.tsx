@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import type { GuestBootstrapView, GuestTurnMessage } from "@cyf/protocol";
+import type { GuestBootstrapView, GuestTurnMessage } from "@cyfsh/protocol";
 import {
   CheckCircle,
   ClockCountdown,

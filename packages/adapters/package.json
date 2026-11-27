@@ -1,7 +1,13 @@
 {
-  "name": "@cyf/adapters",
+  "name": "@cyfsh/adapters",
   "version": "0.1.0",
-  "description": "Headless runtime drivers, Cordis sandbox patches, and Fail-Closed PreToolUse hook generators for CYF.",
+  "description": "Headless runtime drivers, Cordis sandbox patches, and Fail-Closed PreToolUse hook generators for CYF (cyf.sh).",
+  "homepage": "https://cyf.sh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cyfsh/cyf.git",
+    "directory": "packages/adapters"
+  },
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -23,6 +29,7 @@
   },
   "keywords": [
     "cyf",
+    "cyfsh",
     "chat-yourself",
     "acp",
     "agent-hooks",
@@ -34,7 +41,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@cyf/discovery": "workspace:*",
-    "@cyf/protocol": "workspace:*"
+    "@cyfsh/discovery": "workspace:*",
+    "@cyfsh/protocol": "workspace:*"
   }
 }

@@ -20,7 +20,7 @@ importers:
 
   apps/web:
     dependencies:
-      '@cyf/protocol':
+      '@cyfsh/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
       '@phosphor-icons/react':
@@ -57,28 +57,28 @@ importers:
 
   packages/adapters:
     dependencies:
-      '@cyf/discovery':
+      '@cyfsh/discovery':
         specifier: workspace:*
         version: link:../discovery
-      '@cyf/protocol':
+      '@cyfsh/protocol':
         specifier: workspace:*
         version: link:../protocol
 
   packages/cli:
     dependencies:
-      '@cyf/discovery':
+      '@cyfsh/discovery':
         specifier: workspace:*
         version: link:../discovery
-      '@cyf/gateway':
+      '@cyfsh/gateway':
         specifier: workspace:*
         version: link:../gateway
-      '@cyf/protocol':
+      '@cyfsh/protocol':
         specifier: workspace:*
         version: link:../protocol
 
   packages/discovery:
     dependencies:
-      '@cyf/protocol':
+      '@cyfsh/protocol':
         specifier: workspace:*
         version: link:../protocol
       fzstd:
@@ -87,13 +87,13 @@ importers:
 
   packages/gateway:
     dependencies:
-      '@cyf/adapters':
+      '@cyfsh/adapters':
         specifier: workspace:*
         version: link:../adapters
-      '@cyf/discovery':
+      '@cyfsh/discovery':
         specifier: workspace:*
         version: link:../discovery
-      '@cyf/protocol':
+      '@cyfsh/protocol':
         specifier: workspace:*
         version: link:../protocol
       '@hono/node-server':

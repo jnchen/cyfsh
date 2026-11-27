@@ -1,7 +1,13 @@
 {
-  "name": "@cyf/gateway",
+  "name": "@cyfsh/gateway",
   "version": "0.1.0",
-  "description": "Zero-trust ephemeral collaboration gateway, dual-layer context slicer, and SHA-256 SQLite audit ledger for CYF.",
+  "description": "Zero-trust ephemeral collaboration gateway, dual-layer context slicer, and SHA-256 SQLite audit ledger for CYF (cyf.sh).",
+  "homepage": "https://cyf.sh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cyfsh/cyf.git",
+    "directory": "packages/gateway"
+  },
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -23,6 +29,7 @@
   },
   "keywords": [
     "cyf",
+    "cyfsh",
     "chat-yourself",
     "agent-gateway",
     "audit-log",
@@ -33,9 +40,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@cyf/adapters": "workspace:*",
-    "@cyf/discovery": "workspace:*",
-    "@cyf/protocol": "workspace:*",
+    "@cyfsh/adapters": "workspace:*",
+    "@cyfsh/discovery": "workspace:*",
+    "@cyfsh/protocol": "workspace:*",
     "@hono/node-server": "^1.14.2",
     "hono": "^4.7.10"
   }

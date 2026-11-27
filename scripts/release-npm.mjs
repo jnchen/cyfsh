@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { execFileSync, execSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -41,21 +43,47 @@ function validateSemver(version) {
   }
 }
 
-function syncWorkspaceVersions(targetVersion) {
+function syncWorkspaceMetadata(targetVersion, githubRepository) {
   const manifests = [
-    path.join(rootDir, "package.json"),
-    path.join(rootDir, "apps", "web", "package.json"),
-    ...PUBLISH_ORDER.map((dir) => path.join(rootDir, "packages", dir, "package.json")),
+    ["", path.join(rootDir, "package.json")],
+    ["apps/web", path.join(rootDir, "apps", "web", "package.json")],
+    ...PUBLISH_ORDER.map((dir) => [
+      `packages/${dir}`,
+      path.join(rootDir, "packages", dir, "package.json"),
+    ]),
   ];
 
-  for (const manifestPath of manifests) {
+  let updated = false;
+  for (const [subDir, manifestPath] of manifests) {
     const pkg = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    if (pkg.version !== targetVersion) {
+    let dirty = false;
+
+    if (targetVersion && pkg.version !== targetVersion) {
       pkg.version = targetVersion;
+      dirty = true;
+    }
+
+    if (githubRepository && subDir.startsWith("packages/")) {
+      const expectedUrl = `git+https://github.com/${githubRepository}.git`;
+      if (pkg.repository?.url !== expectedUrl || pkg.repository?.directory !== subDir) {
+        pkg.repository = {
+          type: "git",
+          url: expectedUrl,
+          directory: subDir,
+        };
+        dirty = true;
+      }
+    }
+
+    if (dirty) {
       fs.writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
+      updated = true;
     }
   }
-  process.stdout.write(`[cyf-release] Synced workspace package versions -> ${targetVersion}\n`);
+
+  if (updated && targetVersion) {
+    process.stdout.write(`[cyfsh-release] Synced workspace package versions -> ${targetVersion}\n`);
+  }
 }
 
 function isAlreadyPublished(pkgName, version) {
@@ -112,31 +140,61 @@ function cleanupStagedAssets() {
   }
 }
 
+function createEphemeralNpmrcIfNeeded() {
+  if (process.env.NPM_CONFIG_USERCONFIG) {
+    return undefined;
+  }
+  const token = (process.env.NPM_TOKEN || process.env.NODE_AUTH_TOKEN || "").trim();
+  if (!token) {
+    return undefined;
+  }
+  const tempPath = path.join(
+    os.tmpdir(),
+    `cyfsh-npmrc-${process.pid}-${crypto.randomBytes(6).toString("hex")}`,
+  );
+  fs.writeFileSync(
+    tempPath,
+    `registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=${token}\n`,
+    { encoding: "utf8", mode: 0o600 },
+  );
+  return tempPath;
+}
+
 function main() {
   const args = process.argv.slice(2);
   const dryRun = args.includes("--dry-run");
   const keepStaged = args.includes("--keep-staged");
   const distTag = readArgValue(args, "--tag") ?? process.env.NPM_DIST_TAG ?? "latest";
+  const otp = readArgValue(args, "--otp") ?? process.env.NPM_OTP;
   const useProvenance = !dryRun && process.env.NPM_PROVENANCE === "true";
+  const githubRepository = process.env.GITHUB_REPOSITORY?.trim();
 
   const targetVersion = resolveTargetVersion(args);
   if (targetVersion) {
     validateSemver(targetVersion);
-    syncWorkspaceVersions(targetVersion);
+  }
+  if (targetVersion || githubRepository) {
+    syncWorkspaceMetadata(targetVersion, githubRepository);
   }
 
-  // Ensure all packages and web bundle are freshly built if dist is missing or version bumped
   if (
     targetVersion ||
     !fs.existsSync(path.join(rootDir, "apps", "web", "dist", "index.html")) ||
     !fs.existsSync(path.join(rootDir, "packages", "cli", "dist", "bin.js"))
   ) {
-    process.stdout.write("[cyf-release] Building workspace packages & Web Studio...\n");
+    process.stdout.write("[cyfsh-release] Building workspace packages & Web Studio...\n");
     execSync("pnpm build", { cwd: rootDir, stdio: "inherit" });
   }
 
+  const tempNpmrcPath = !dryRun ? createEphemeralNpmrcIfNeeded() : undefined;
+
   try {
     stageReleaseAssets();
+
+    const publishEnv = { ...process.env };
+    if (tempNpmrcPath) {
+      publishEnv.NPM_CONFIG_USERCONFIG = tempNpmrcPath;
+    }
 
     for (const dir of PUBLISH_ORDER) {
       const pkgDir = path.join(rootDir, "packages", dir);
@@ -146,7 +204,7 @@ function main() {
 
       if (!dryRun && isAlreadyPublished(pkg.name, pkg.version)) {
         process.stdout.write(
-          `[cyf-release] SKIP ${pkg.name}@${pkg.version} (already published on npm)\n`,
+          `[cyfsh-release] SKIP ${pkg.name}@${pkg.version} (already published on npm)\n`,
         );
         continue;
       }
@@ -165,21 +223,27 @@ function main() {
       if (useProvenance) {
         publishFlags.push("--provenance");
       }
+      if (otp) {
+        publishFlags.push("--otp", otp);
+      }
 
       process.stdout.write(
-        `\n[cyf-release] ${dryRun ? "DRY-RUN" : "PUBLISHING"} ${pkg.name}@${pkg.version} (tag: ${distTag})...\n`,
+        `\n[cyfsh-release] ${dryRun ? "DRY-RUN" : "PUBLISHING"} ${pkg.name}@${pkg.version} (tag: ${distTag})...\n`,
       );
       execSync(`pnpm ${publishFlags.join(" ")}`, {
         cwd: pkgDir,
         stdio: "inherit",
-        env: process.env,
+        env: publishEnv,
       });
     }
 
     process.stdout.write(
-      `\n[cyf-release] Completed ${dryRun ? "dry-run verification" : "npm publication"} for all ${PUBLISH_ORDER.length} @cyf/* packages.\n`,
+      `\n[cyfsh-release] Completed ${dryRun ? "dry-run verification" : "npm publication"} for all ${PUBLISH_ORDER.length} packages (@cyfsh/* + cyfsh).\n`,
     );
   } finally {
+    if (tempNpmrcPath) {
+      fs.rmSync(tempNpmrcPath, { force: true });
+    }
     if (!keepStaged) {
       cleanupStagedAssets();
     }

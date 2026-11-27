@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { AGENT_ENGINE_CATALOG, type AgentEngineId } from "@cyf/protocol";
+import { AGENT_ENGINE_CATALOG, type AgentEngineId } from "@cyfsh/protocol";
 import { buildGuardArtifactBundle } from "./guard-generator.js";
 import {
   buildRuntimeSystemEnvelope,

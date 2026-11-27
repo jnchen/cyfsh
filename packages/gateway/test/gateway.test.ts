@@ -16,7 +16,7 @@ import {
   type PendingPermissionRequest,
   type ShareRecord,
   type WatchtowerSnapshot,
-} from "@cyf/protocol";
+} from "@cyfsh/protocol";
 import {
   createCYFGateway,
   sha256Hex,
@@ -218,7 +218,7 @@ afterEach(async () => {
   }
 });
 
-describe("@cyf/gateway — Zero-Trust Share Lifecycle & Security Guarantees", () => {
+describe("@cyfsh/gateway — Zero-Trust Share Lifecycle & Security Guarantees", () => {
   it("serves health and owner discovery endpoints accurately", async () => {
     const { gw } = setupGateway();
 

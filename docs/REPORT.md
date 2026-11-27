@@ -179,7 +179,7 @@ sequenceDiagram
 
 ### 6.2 高标准技术栈、六包解耦与工程美学 UI
 - **全栈严格类型化技术栈**：`TypeScript 5.8 Strict` + `pnpm Workspaces` + **Node.js 22 原生内置 `node:sqlite`**（零 `node-gyp` C++ 编译依赖，Windows/macOS/Linux 秒级安装） + `Hono` + `Zod` + `React 19` + `Vite 6` + `Tailwind CSS v4` + `@phosphor-icons/react` + `Motion`。
-- **六大正交子包**：`@cyf/protocol`（单一事实源契约）、`@cyf/discovery`（五引擎本地发现与凭证脱敏器）、`@cyf/adapters`（五引擎无头驱动与 Fail-Closed Hook/Patch 生成器）、`@cyf/gateway`（双层上下文裁剪、Fragment 票据、权限代理与 SHA-256 哈希链审计库）、`@cyf/cli`（命令行一键启动器）、`@cyf/web`（Linear/Zed 级高质感 Owner Studio、Live Watchtower 与免装 Guest Ephemeral Portal）。
+- **六大正交子包**：`@cyfsh/protocol`（单一事实源契约）、`@cyfsh/discovery`（五引擎本地发现与凭证脱敏器）、`@cyfsh/adapters`（五引擎无头驱动与 Fail-Closed Hook/Patch 生成器）、`@cyfsh/gateway`（双层上下文裁剪、Fragment 票据、权限代理与 SHA-256 哈希链审计库）、`cyfsh`（命令行一键启动器）、`@cyfsh/web`（Linear/Zed 级高质感 Owner Studio、Live Watchtower 与免装 Guest Ephemeral Portal）。
 
 ---
 

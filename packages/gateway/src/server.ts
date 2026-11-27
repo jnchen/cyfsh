@@ -11,7 +11,7 @@ import {
   type RuntimeAdapterRegistry,
   type RuntimeInjectedContext,
   type SessionDiscoveryPort,
-} from "@cyf/adapters";
+} from "@cyfsh/adapters";
 import {
   AgentEngineIdSchema,
   ApprovalDecisionRequestSchema,
@@ -29,7 +29,7 @@ import {
   type ShareRecord,
   type ShareStatus,
   type WatchtowerSnapshot,
-} from "@cyf/protocol";
+} from "@cyfsh/protocol";
 import { AuditLedger, type StoredShareInternal } from "./audit-ledger.js";
 import { sliceSessionContext } from "./context-slicer.js";
 import {

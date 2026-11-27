@@ -1,10 +1,17 @@
 {
-  "name": "@cyf/cli",
+  "name": "cyfsh",
   "version": "0.1.0",
-  "description": "CYF (Chat Yourself) CLI & embedded Web Studio — share controlled ephemeral links into local Coding Agent sessions.",
+  "description": "CYF (Chat Yourself · cyf.sh) CLI & embedded Web Studio — share controlled ephemeral links into local Coding Agent sessions.",
+  "homepage": "https://cyf.sh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cyfsh/cyf.git",
+    "directory": "packages/cli"
+  },
   "license": "MIT",
   "type": "module",
   "bin": {
+    "cyfsh": "./dist/bin.js",
     "cyf": "./dist/bin.js"
   },
   "main": "./dist/index.js",
@@ -27,6 +34,7 @@
   },
   "keywords": [
     "cyf",
+    "cyfsh",
     "chat-yourself",
     "cli",
     "claude-code",
@@ -41,8 +49,8 @@
     "dev": "node --import tsx ./src/bin.ts start"
   },
   "dependencies": {
-    "@cyf/discovery": "workspace:*",
-    "@cyf/gateway": "workspace:*",
-    "@cyf/protocol": "workspace:*"
+    "@cyfsh/discovery": "workspace:*",
+    "@cyfsh/gateway": "workspace:*",
+    "@cyfsh/protocol": "workspace:*"
   }
 }

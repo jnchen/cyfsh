@@ -7,7 +7,7 @@ import type {
   DiscoveredMessage,
   DiscoveredSessionDetail,
   DiscoveredToolCallSummary,
-} from "@cyf/protocol";
+} from "@cyfsh/protocol";
 import {
   asNonEmptyString,
   type EngineScanResult,
