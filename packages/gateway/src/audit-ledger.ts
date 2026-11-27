@@ -168,6 +168,7 @@ export class AuditLedger {
         content TEXT NOT NULL,
         created_at TEXT NOT NULL,
         blocked_by_guard INTEGER NOT NULL DEFAULT 0,
+        runtime_source TEXT,
         FOREIGN KEY (share_id) REFERENCES shares(share_id)
       );
 
@@ -206,6 +207,13 @@ export class AuditLedger {
         FOREIGN KEY (share_id) REFERENCES shares(share_id)
       );
     `);
+
+    const cols = this.db
+      .prepare(`PRAGMA table_info(guest_messages)`)
+      .all() as Record<string, unknown>[];
+    if (!cols.some((c) => readString(c, "name") === "runtime_source")) {
+      this.db.exec(`ALTER TABLE guest_messages ADD COLUMN runtime_source TEXT`);
+    }
   }
 
   /**
@@ -402,8 +410,8 @@ export class AuditLedger {
   insertGuestMessage(shareId: string, message: GuestTurnMessage): GuestTurnMessage {
     this.db
       .prepare(
-        `INSERT INTO guest_messages (id, share_id, role, guest_name, content, created_at, blocked_by_guard)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO guest_messages (id, share_id, role, guest_name, content, created_at, blocked_by_guard, runtime_source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         message.id,
@@ -413,6 +421,7 @@ export class AuditLedger {
         message.content,
         message.createdAt,
         message.blockedByGuard ? 1 : 0,
+        message.runtimeSource ?? null,
       );
     return message;
   }
@@ -430,6 +439,11 @@ export class AuditLedger {
           : "assistant";
       const blocked = readBoolean(row, "blocked_by_guard");
       const guestName = readOptionalString(row, "guest_name");
+      const runtimeSourceRaw = readOptionalString(row, "runtime_source");
+      const runtimeSource: GuestTurnMessage["runtimeSource"] =
+        runtimeSourceRaw === "live-cli" || runtimeSourceRaw === "sandbox"
+          ? runtimeSourceRaw
+          : undefined;
 
       return {
         id: readString(row, "id"),
@@ -438,6 +452,7 @@ export class AuditLedger {
         content: readString(row, "content"),
         createdAt: readString(row, "created_at"),
         ...(blocked ? { blockedByGuard: true } : {}),
+        ...(runtimeSource ? { runtimeSource } : {}),
       };
     });
   }

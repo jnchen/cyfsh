@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AGENT_ENGINE_CATALOG, type AgentEngineId } from "@cyfsh/protocol";
@@ -10,6 +11,7 @@ import {
 import type {
   AgentRuntimeAdapter,
   EngineLaunchSpec,
+  ResolvedSpawnTarget,
   RuntimeInjectedContext,
   RuntimeTurnRequest,
   RuntimeTurnResult,
@@ -18,10 +20,11 @@ import type {
 export interface RuntimeAdapterOptions {
   /**
    * Execution mode:
-   * - `"sandbox"` (default): deterministic local zero-API-key responder with full guard & approval simulation
-   * - `"live"`: invokes real local CLI binary with generated Fail-Closed hooks & strict MCP isolation
+   * - `"auto"` (default): invokes real local CLI binary in normal runtime; uses deterministic sandbox in unit tests (`VITEST=true` / `NODE_ENV=test`)
+   * - `"live"`: always invokes real local CLI binary with Fail-Closed hooks & strict MCP isolation
+   * - `"sandbox"`: deterministic local zero-API-key responder for offline/unit tests
    */
-  executionMode?: "sandbox" | "live";
+  executionMode?: "auto" | "sandbox" | "live";
   /**
    * Optional root directory where virtual/materialized guard artifacts live.
    */
@@ -38,6 +41,349 @@ export interface RuntimeAdapterOptions {
    * Dsh profile selection (`acp` or `sdk`).
    */
   dshProfile?: "acp" | "sdk";
+  /**
+   * Per-turn live CLI timeout in milliseconds (default: 120_000).
+   */
+  turnTimeoutMs?: number;
+}
+
+/**
+ * Resolves a CLI binary across PATH, unwrapping Windows `.cmd` npm shims into direct
+ * `.exe` or `node <entrypoint>` invocations (`shell: false`) to prevent Node 22 `EINVAL`
+ * and `cmd.exe` argument mangling.
+ */
+export function resolveCliSpawnTarget(
+  binaryName: string,
+  customPathEnv?: string,
+): ResolvedSpawnTarget | null {
+  if (path.isAbsolute(binaryName) && fs.existsSync(binaryName)) {
+    return unwrapCmdShimIfNeeded(binaryName);
+  }
+
+  const rawPath = customPathEnv ?? process.env["PATH"] ?? process.env["Path"] ?? "";
+  if (!rawPath) {
+    return null;
+  }
+
+  const pathDirs = rawPath.split(path.delimiter).filter(Boolean);
+  const extensions =
+    process.platform === "win32"
+      ? [".exe", ".cmd", ".bat", ".ps1"]
+      : [""];
+
+  for (const dir of pathDirs) {
+    for (const ext of extensions) {
+      const candidate = path.join(dir, `${binaryName}${ext}`);
+      try {
+        const stat = fs.statSync(candidate);
+        if (stat.isFile()) {
+          return unwrapCmdShimIfNeeded(candidate);
+        }
+      } catch {
+        // Ignore inaccessible PATH directory
+      }
+    }
+  }
+
+  return null;
+}
+
+function unwrapCmdShimIfNeeded(resolvedBinaryPath: string): ResolvedSpawnTarget {
+  const lower = resolvedBinaryPath.toLowerCase();
+  if (process.platform !== "win32" || (!lower.endsWith(".cmd") && !lower.endsWith(".bat"))) {
+    return { command: resolvedBinaryPath, prefixArgs: [], useShell: false };
+  }
+
+  try {
+    const cmdText = fs.readFileSync(resolvedBinaryPath, "utf8");
+    const dp0 = path.dirname(resolvedBinaryPath);
+    const matches = cmdText.matchAll(/"%(?:~dp0|dp0%)[\\/]?([^"\r\n]+)"/gi);
+    for (const match of matches) {
+      const rel = match[1]?.trim();
+      if (!rel) continue;
+      // Skip node.exe itself in `"%dp0%\node.exe" "%dp0%\node_modules\..."` so we pick the real CLI target
+      if (/^(?:node|iojs)(?:\.exe)?$/i.test(path.basename(rel))) {
+        continue;
+      }
+      const innerPath = path.resolve(dp0, rel);
+      if (fs.existsSync(innerPath) && fs.statSync(innerPath).isFile()) {
+        if (innerPath.toLowerCase().endsWith(".exe")) {
+          return { command: innerPath, prefixArgs: [], useShell: false };
+        }
+        return {
+          command: process.execPath,
+          prefixArgs: [innerPath],
+          useShell: false,
+        };
+      }
+    }
+  } catch {
+    // Fall back to shell execution if .cmd wrapper cannot be inspected
+  }
+
+  return { command: resolvedBinaryPath, prefixArgs: [], useShell: true };
+}
+
+function resolveEffectiveMode(options: RuntimeAdapterOptions): "live" | "sandbox" {
+  const envMode = process.env["CYF_RUNTIME_MODE"]?.trim().toLowerCase();
+  if (envMode === "sandbox") return "sandbox";
+  if (envMode === "live") return "live";
+
+  if (options.executionMode === "sandbox") return "sandbox";
+  if (options.executionMode === "live") return "live";
+
+  // In automated Vitest / test runs without explicit `executionMode: "live"`, keep tests deterministic
+  if (process.env["VITEST"] === "true" || process.env["NODE_ENV"] === "test") {
+    return "sandbox";
+  }
+  return "live";
+}
+
+function resolveSafeWorkingDir(workspacePath: string): string {
+  try {
+    if (workspacePath && fs.existsSync(workspacePath) && fs.statSync(workspacePath).isDirectory()) {
+      return workspacePath;
+    }
+  } catch {
+    // Fall through
+  }
+  return process.cwd();
+}
+
+function buildConversationTurnPayload(request: RuntimeTurnRequest): string {
+  const lines: string[] = [];
+
+  if (request.priorGuestTurns.length > 0) {
+    lines.push("<prior_guest_discussion>");
+    for (const turn of request.priorGuestTurns.slice(-16)) {
+      if (turn.blockedByGuard) continue;
+      const speaker =
+        turn.role === "guest"
+          ? `Colleague (${turn.guestName ?? request.guestName})`
+          : "AI Assistant";
+      lines.push(`[${speaker}]:\n${turn.content}`);
+    }
+    lines.push("</prior_guest_discussion>", "");
+  }
+
+  lines.push(
+    `[Colleague (${request.guestName})]:`,
+    request.prompt,
+  );
+  return lines.join("\n");
+}
+
+function parseStructuredJsonRecords(records: Record<string, unknown>[]): {
+  reply: string;
+  thinking: string;
+} {
+  const replyParts: string[] = [];
+  const thinkingParts: string[] = [];
+  let finalResult: string | null = null;
+
+  for (const obj of records) {
+    const recType = typeof obj["type"] === "string" ? obj["type"] : "";
+    if (recType === "result" && typeof obj["result"] === "string") {
+      finalResult = obj["result"].trim();
+    } else if (recType === "reasoning") {
+      for (const key of ["rawContent", "summary", "content"]) {
+        const arr = obj[key];
+        if (Array.isArray(arr)) {
+          for (const item of arr) {
+            if (typeof item === "object" && item !== null) {
+              const b = item as Record<string, unknown>;
+              const t =
+                typeof b["text"] === "string"
+                  ? b["text"]
+                  : typeof b["thinking"] === "string"
+                    ? b["thinking"]
+                    : "";
+              if (t) thinkingParts.push(t);
+            }
+          }
+        }
+      }
+    } else if (
+      (recType === "assistant" && typeof obj["message"] === "object" && obj["message"] !== null) ||
+      (recType === "message" && obj["role"] === "assistant")
+    ) {
+      const msg =
+        recType === "assistant"
+          ? (obj["message"] as Record<string, unknown>)
+          : obj;
+      if (Array.isArray(msg["content"])) {
+        for (const block of msg["content"]) {
+          if (typeof block === "object" && block !== null) {
+            const b = block as Record<string, unknown>;
+            const bType = typeof b["type"] === "string" ? b["type"] : "";
+            if (
+              (bType === "text" || bType === "output_text") &&
+              typeof b["text"] === "string"
+            ) {
+              replyParts.push(b["text"]);
+            } else if (
+              (bType === "thinking" || bType === "reasoning" || bType === "reasoning_text") &&
+              (typeof b["thinking"] === "string" || typeof b["text"] === "string")
+            ) {
+              thinkingParts.push(
+                typeof b["thinking"] === "string" ? b["thinking"] : (b["text"] as string),
+              );
+            }
+          }
+        }
+      } else if (typeof msg["content"] === "string") {
+        replyParts.push(msg["content"]);
+      }
+    } else if (!recType && typeof obj["result"] === "string") {
+      finalResult = obj["result"].trim();
+    } else if (!recType && typeof obj["content"] === "string") {
+      replyParts.push(obj["content"]);
+    }
+  }
+
+  return {
+    reply: (finalResult ?? replyParts.join("\n\n")).trim(),
+    thinking: thinkingParts.join("\n").trim(),
+  };
+}
+
+function parseClaudeJsonOutput(rawStdout: string): { reply: string; thinking: string } {
+  const trimmed = rawStdout.trim();
+  if (!trimmed) return { reply: "", thinking: "" };
+
+  // Handle single JSON object (`claude -p --output-format json`) OR JSON array (`codebuddy -p --output-format json`)
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        const objs = parsed.filter(
+          (item): item is Record<string, unknown> =>
+            typeof item === "object" && item !== null,
+        );
+        const res = parseStructuredJsonRecords(objs);
+        if (res.reply) return res;
+      } else if (typeof parsed === "object" && parsed !== null) {
+        const res = parseStructuredJsonRecords([parsed as Record<string, unknown>]);
+        if (res.reply) return res;
+      }
+    } catch {
+      // Fall through to NDJSON line-by-line parsing
+    }
+  }
+
+  const ndjsonRecords: Record<string, unknown>[] = [];
+  for (const rawLine of trimmed.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("{")) continue;
+    try {
+      const obj = JSON.parse(line) as unknown;
+      if (typeof obj === "object" && obj !== null && !Array.isArray(obj)) {
+        ndjsonRecords.push(obj as Record<string, unknown>);
+      }
+    } catch {
+      // Ignore non-JSON log lines
+    }
+  }
+
+  const res = parseStructuredJsonRecords(ndjsonRecords);
+  return {
+    reply: res.reply || trimmed,
+    thinking: res.thinking,
+  };
+}
+
+function parseCodexExecOutput(
+  rawStdout: string,
+  lastMsgFilePath: string,
+): { reply: string; thinking: string; errorSummary?: string } {
+  const thinkingParts: string[] = [];
+  const agentMsgParts: string[] = [];
+  let lastErrorMsg = "";
+
+  for (const rawLine of rawStdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("{")) continue;
+    try {
+      const ev = JSON.parse(line) as Record<string, unknown>;
+      const item =
+        typeof ev["item"] === "object" && ev["item"] !== null
+          ? (ev["item"] as Record<string, unknown>)
+          : undefined;
+      if (ev["type"] === "item.completed" && item) {
+        if (item["type"] === "reasoning" && typeof item["text"] === "string") {
+          thinkingParts.push(item["text"]);
+        } else if (item["type"] === "agent_message" && typeof item["text"] === "string") {
+          agentMsgParts.push(item["text"]);
+        }
+      } else if (ev["type"] === "turn.failed" && typeof ev["error"] === "object" && ev["error"] !== null) {
+        const errObj = ev["error"] as Record<string, unknown>;
+        if (typeof errObj["message"] === "string") {
+          lastErrorMsg = errObj["message"];
+        }
+      } else if (ev["type"] === "error" && typeof ev["message"] === "string") {
+        lastErrorMsg = ev["message"];
+      }
+    } catch {
+      // Ignore non-JSON line
+    }
+  }
+
+  let fileReply = "";
+  try {
+    if (fs.existsSync(lastMsgFilePath)) {
+      fileReply = fs.readFileSync(lastMsgFilePath, "utf8").trim();
+    }
+  } catch {
+    // Ignore
+  } finally {
+    try {
+      fs.rmSync(lastMsgFilePath, { force: true });
+    } catch {
+      // Ignore
+    }
+  }
+
+  return {
+    reply: fileReply || agentMsgParts.join("\n\n").trim(),
+    thinking: thinkingParts.join("\n").trim(),
+    ...(lastErrorMsg ? { errorSummary: lastErrorMsg } : {}),
+  };
+}
+
+function parseOpenCodeJsonOutput(rawStdout: string): { reply: string; thinking: string } {
+  const textParts: string[] = [];
+  const thinkingParts: string[] = [];
+
+  for (const rawLine of rawStdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("{")) continue;
+    try {
+      const ev = JSON.parse(line) as Record<string, unknown>;
+      const part =
+        typeof ev["part"] === "object" && ev["part"] !== null
+          ? (ev["part"] as Record<string, unknown>)
+          : undefined;
+      const evType = typeof ev["type"] === "string" ? ev["type"] : "";
+      if (evType === "text" && part && typeof part["text"] === "string") {
+        textParts.push(part["text"]);
+      } else if (
+        (evType === "reasoning" || evType === "thinking") &&
+        part &&
+        typeof part["text"] === "string"
+      ) {
+        thinkingParts.push(part["text"]);
+      } else if (typeof ev["text"] === "string") {
+        textParts.push(ev["text"]);
+      }
+    } catch {
+      // Ignore non-JSON lines
+    }
+  }
+
+  return {
+    reply: textParts.join("").trim() || rawStdout.trim(),
+    thinking: thinkingParts.join("\n").trim(),
+  };
 }
 
 abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
@@ -73,101 +419,140 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
     };
   }
 
-  async executeGuestTurn(request: RuntimeTurnRequest): Promise<RuntimeTurnResult> {
-    // Always run deterministic guard & grey-zone broker pre-check first (Defense in Depth Layer 1)
-    const sandboxResult = runSandboxResponder(request);
-    if (sandboxResult.blockedByGuard || sandboxResult.greyZoneEscalation) {
-      return sandboxResult;
-    }
+  protected buildSanitizedChildEnv(extraEnv: Record<string, string>): NodeJS.ProcessEnv {
+    const merged: NodeJS.ProcessEnv = { ...process.env, ...extraEnv };
+    // Prevent nested-invocation lockouts when CYF is started from inside Claude Code
+    delete merged["CLAUDECODE"];
+    delete merged["CLAUDE_CODE_ENTRYPOINT"];
+    return merged;
+  }
 
-    const mode =
-      this.options.executionMode ??
-      (process.env["CYF_RUNTIME_MODE"] === "live" ? "live" : "sandbox");
+  protected spawnAndCollect(params: {
+    shareId: string;
+    target: ResolvedSpawnTarget;
+    args: string[];
+    cwd: string;
+    env: Record<string, string>;
+    stdinPayload?: string;
+  }): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+    const timeoutMs = this.options.turnTimeoutMs ?? 65_000;
 
-    if (mode !== "live") {
-      return sandboxResult;
-    }
+    return new Promise((resolve, reject) => {
+      const child = spawn(
+        params.target.command,
+        [...params.target.prefixArgs, ...params.args],
+        {
+          cwd: params.cwd,
+          env: this.buildSanitizedChildEnv(params.env),
+          stdio: ["pipe", "pipe", "pipe"],
+          shell: params.target.useShell,
+          windowsHide: true,
+        },
+      );
 
-    const spec = this.buildLaunchSpec({
-      ...request.context,
-      guardArtifactsDir: this.resolveArtifactsDir(request.context),
+      let stdout = "";
+      let stderr = "";
+      let timedOut = false;
+      let settled = false;
+
+      const killChild = () => {
+        if (!child.killed) {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // Ignore
+          }
+        }
+      };
+
+      this.activeProcesses.set(params.shareId, killChild);
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killChild();
+      }, timeoutMs);
+
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        this.activeProcesses.delete(params.shareId);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        this.activeProcesses.delete(params.shareId);
+        if (!settled) {
+          settled = true;
+          resolve({ code, stdout, stderr, timedOut });
+        }
+      });
+
+      if (params.stdinPayload !== undefined) {
+        child.stdin.write(params.stdinPayload, "utf8");
+      }
+      child.stdin.end();
     });
-    buildGuardArtifactBundle(
-      this.resolveArtifactsDir(request.context),
-      {
-        shareId: request.context.shareId,
-        workspacePath: request.context.workspacePath,
-        permissionTier: request.context.permissionTier,
-        writableGlobs: request.context.writableGlobs,
-      },
-      true,
+  }
+
+  protected abstract executeLiveCliTurn(
+    request: RuntimeTurnRequest,
+    target: ResolvedSpawnTarget,
+  ): Promise<RuntimeTurnResult>;
+
+  async executeGuestTurn(request: RuntimeTurnRequest): Promise<RuntimeTurnResult> {
+    // Layer 1: Deterministic Fail-Closed Guard & Grey-Zone Permission Broker pre-check
+    const precheck = runSandboxResponder(request);
+    if (precheck.blockedByGuard || precheck.greyZoneEscalation) {
+      return precheck;
+    }
+
+    const mode = resolveEffectiveMode(this.options);
+    if (mode === "sandbox") {
+      return precheck;
+    }
+
+    const cliBinary = AGENT_ENGINE_CATALOG[this.engine].cliBinary;
+    const spawnTarget = resolveCliSpawnTarget(cliBinary);
+    const isZh = /[\u4e00-\u9fff]/.test(
+      `${request.context.topic} ${request.prompt}`,
     );
 
-    return new Promise<RuntimeTurnResult>((resolve) => {
-      try {
-        const child = spawn(spec.binary, spec.args, {
-          cwd: spec.cwd,
-          env: { ...process.env, ...spec.env },
-          stdio: ["pipe", "pipe", "pipe"],
-        });
+    if (!spawnTarget) {
+      return {
+        blockedByGuard: false,
+        runtimeSource: "live-cli",
+        thinkingTrace: `[Live CLI Missing] Binary "${cliBinary}" not found in host PATH.`,
+        replyContent: isZh
+          ? `未在发起人电脑 PATH 中检测到 \`${cliBinary}\` 命令行程序，请确认已安装 ${AGENT_ENGINE_CATALOG[this.engine].displayName} 后重试。`
+          : `CLI binary \`${cliBinary}\` was not found in the host's PATH. Please ensure ${AGENT_ENGINE_CATALOG[this.engine].displayName} is installed.`,
+      };
+    }
 
-        let stdout = "";
-        let stderr = "";
-        const killHandle = () => {
-          if (!child.killed) {
-            child.kill("SIGTERM");
-          }
-        };
-        this.activeProcesses.set(request.context.shareId, killHandle);
-
-        child.stdout.on("data", (chunk: Buffer) => {
-          stdout += chunk.toString("utf8");
-        });
-        child.stderr.on("data", (chunk: Buffer) => {
-          stderr += chunk.toString("utf8");
-        });
-        child.on("error", () => {
-          this.activeProcesses.delete(request.context.shareId);
-          resolve(sandboxResult);
-        });
-        child.on("close", (code) => {
-          this.activeProcesses.delete(request.context.shareId);
-          if (code === 2) {
-            resolve({
-              blockedByGuard: true,
-              guardInterception: {
-                ruleId: "SENSITIVE_FILE_ACCESS",
-                targetOrPattern: spec.binary,
-                reason: stderr.trim() || "Blocked by PreToolUse Fail-Closed Hook (Exit 2).",
-              },
-              thinkingTrace: `[Live CLI Exit 2] ${stderr.trim()}`,
-              replyContent: `[CYF Guard] 底层运行时守卫拦截了受限操作：${stderr.trim() || "Exit Code 2"}`,
-            });
-            return;
-          }
-          const trimmed = stdout.trim();
-          if (!trimmed) {
-            resolve(sandboxResult);
-            return;
-          }
-          resolve({
-            blockedByGuard: false,
-            thinkingTrace: `[Live ${spec.binary} Subprocess Completed (exit=${String(code)})]`,
-            replyContent: trimmed,
-          });
-        });
-
-        child.stdin.write(
-          JSON.stringify({
-            type: "user",
-            message: { role: "user", content: request.prompt },
-          }) + "\n",
-        );
-        child.stdin.end();
-      } catch {
-        resolve(sandboxResult);
-      }
-    });
+    try {
+      const liveRes = await this.executeLiveCliTurn(request, spawnTarget);
+      return {
+        runtimeSource: "live-cli",
+        ...liveRes,
+      };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      return {
+        blockedByGuard: false,
+        runtimeSource: "live-cli",
+        thinkingTrace: `[Live CLI Spawn Error (${cliBinary})] ${errMsg}`,
+        replyContent: isZh
+          ? `调用本地 \`${cliBinary}\` 失败：${errMsg}`
+          : `Failed to invoke local \`${cliBinary}\`: ${errMsg}`,
+      };
+    }
   }
 
   async cancelActiveSession(shareId: string): Promise<void> {
@@ -235,13 +620,108 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
       generatedFiles: bundle.files,
     };
   }
+
+  protected async executeLiveCliTurn(
+    request: RuntimeTurnRequest,
+    target: ResolvedSpawnTarget,
+  ): Promise<RuntimeTurnResult> {
+    const { context } = request;
+    const artifactsDir = this.resolveArtifactsDir(context);
+    const bundle = buildGuardArtifactBundle(
+      artifactsDir,
+      {
+        shareId: context.shareId,
+        workspacePath: context.workspacePath,
+        permissionTier: context.permissionTier,
+        writableGlobs: context.writableGlobs,
+      },
+      true,
+    );
+
+    const systemPromptPayload = buildRuntimeSystemEnvelope(context);
+    const systemEnvelopeFile = path.join(artifactsDir, "cyf-system-envelope.txt");
+    fs.writeFileSync(systemEnvelopeFile, systemPromptPayload, "utf8");
+
+    const usesNativeFork = context.contextMode === "MODE_C_FULL_FORK";
+    const allowedTools =
+      context.permissionTier === "TIER_2_WORKTREE_SANDBOX"
+        ? "Read,Glob,Grep,Edit,Write"
+        : "Read,Glob,Grep";
+
+    const cliArgs: string[] = [
+      "-p",
+      "--output-format",
+      "json",
+      "--strict-mcp-config",
+      "--mcp-config",
+      bundle.emptyMcpConfigPath,
+      "--settings",
+      bundle.claudeSettingsPath,
+      `--tools=${allowedTools}`,
+      "--permission-mode",
+      "dontAsk",
+      "--append-system-prompt-file",
+      systemEnvelopeFile,
+    ];
+
+    if (usesNativeFork) {
+      cliArgs.push("--resume", context.rawSessionId, "--fork-session");
+    } else {
+      cliArgs.push("--no-session-persistence");
+    }
+
+    const turnInput = usesNativeFork
+      ? `[Colleague (${request.guestName})]:\n${request.prompt}`
+      : buildConversationTurnPayload(request);
+
+    const { code, stdout, stderr, timedOut } = await this.spawnAndCollect({
+      shareId: context.shareId,
+      target,
+      args: cliArgs,
+      cwd: resolveSafeWorkingDir(context.workspacePath),
+      env: this.buildBaseEnv(context, bundle.guardScriptPath),
+      stdinPayload: turnInput,
+    });
+
+    if (code === 2) {
+      return {
+        blockedByGuard: true,
+        guardInterception: {
+          ruleId: "SENSITIVE_FILE_ACCESS",
+          targetOrPattern: "claude PreToolUse Hook",
+          reason: stderr.trim() || "Blocked by Fail-Closed Hook (Exit Code 2).",
+        },
+        thinkingTrace: `[Claude Live Hook Exit 2] ${stderr.trim()}`,
+        replyContent: stderr.trim() || "Blocked by CYF Fail-Closed Guard (Exit Code 2).",
+      };
+    }
+
+    const parsed = parseClaudeJsonOutput(stdout);
+    if (parsed.reply) {
+      return {
+        blockedByGuard: false,
+        thinkingTrace:
+          parsed.thinking ||
+          `[Claude Code Live CLI (exit=${String(code)}, fork=${String(usesNativeFork)})]`,
+        replyContent: parsed.reply,
+      };
+    }
+
+    const diag = timedOut
+      ? "Claude Code CLI timed out waiting for upstream model response."
+      : stderr.trim() || stdout.trim() || `Claude CLI exited with code ${String(code)}`;
+    return {
+      blockedByGuard: false,
+      thinkingTrace: `[Claude Live CLI Diagnostic (exit=${String(code)})] ${diag}`,
+      replyContent: diag,
+    };
+  }
 }
 
 /**
- * 2. OpenAI Codex Adapter (`codex app-server` JSON-RPC 2.0)
- * - Mode A/B/D: `thread/start` with `ephemeral: true` + `sandbox: "read-only"`
- * - Mode C: `thread/fork` (explicitly avoiding `-32600` single-writer lock on `thread/resume`)
- * - Revocation: `turn/interrupt`
+ * 2. OpenAI Codex Adapter (`codex app-server` JSON-RPC 2.0 & `codex exec` read-only sandbox)
+ * - Mode A/B/D: `ephemeral: true` + `sandbox: "read-only"`
+ * - Mode C: `fork` (explicitly avoiding single-writer lock on `thread/resume`)
  */
 export class CodexAdapter extends BaseEngineAdapter {
   readonly engine = "codex" as const;
@@ -339,13 +819,110 @@ export class CodexAdapter extends BaseEngineAdapter {
       },
     };
   }
+
+  protected async executeLiveCliTurn(
+    request: RuntimeTurnRequest,
+    target: ResolvedSpawnTarget,
+  ): Promise<RuntimeTurnResult> {
+    const { context } = request;
+    const artifactsDir = this.resolveArtifactsDir(context);
+    const bundle = buildGuardArtifactBundle(
+      artifactsDir,
+      {
+        shareId: context.shareId,
+        workspacePath: context.workspacePath,
+        permissionTier: context.permissionTier,
+        writableGlobs: context.writableGlobs,
+      },
+      true,
+    );
+
+    const systemPromptPayload = buildRuntimeSystemEnvelope(context);
+    const usesNativeFork = context.contextMode === "MODE_C_FULL_FORK";
+    const lastMsgFile = path.join(
+      artifactsDir,
+      `codex-last-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.txt`,
+    );
+    const safeCwd = resolveSafeWorkingDir(context.workspacePath);
+
+    // Strip private MCP servers via `-c mcp_servers={}` and enforce OS read-only sandbox + ephemeral non-persistence
+    const cliArgs: string[] = usesNativeFork
+      ? [
+          "-c",
+          "mcp_servers={}",
+          "-c",
+          "stream_max_retries=1",
+          "-c",
+          'sandbox_mode="read-only"',
+          "exec",
+          "fork",
+          context.rawSessionId,
+          "--json",
+          "--ephemeral",
+          "--skip-git-repo-check",
+          "-o",
+          lastMsgFile,
+          "-",
+        ]
+      : [
+          "-c",
+          "mcp_servers={}",
+          "-c",
+          "stream_max_retries=1",
+          "exec",
+          "--json",
+          "--ephemeral",
+          "--sandbox",
+          "read-only",
+          "--skip-git-repo-check",
+          "-C",
+          safeCwd,
+          "-o",
+          lastMsgFile,
+          "-",
+        ];
+
+    const stdinPayload = [
+      systemPromptPayload,
+      "",
+      usesNativeFork
+        ? `[Colleague (${request.guestName})]:\n${request.prompt}`
+        : buildConversationTurnPayload(request),
+    ].join("\n");
+
+    const { code, stdout, stderr, timedOut } = await this.spawnAndCollect({
+      shareId: context.shareId,
+      target,
+      args: cliArgs,
+      cwd: safeCwd,
+      env: this.buildBaseEnv(context, bundle.guardScriptPath),
+      stdinPayload,
+    });
+
+    const parsed = parseCodexExecOutput(stdout, lastMsgFile);
+    if (parsed.reply) {
+      return {
+        blockedByGuard: false,
+        thinkingTrace:
+          parsed.thinking ||
+          `[Codex Live CLI (exit=${String(code)}, sandbox=read-only, ephemeral=true)]`,
+        replyContent: parsed.reply,
+      };
+    }
+
+    const diag = timedOut
+      ? "Codex CLI timed out waiting for model response."
+      : parsed.errorSummary || stderr.trim() || stdout.trim() || `Codex CLI exited with code ${String(code)}`;
+    return {
+      blockedByGuard: false,
+      thinkingTrace: `[Codex Live CLI Diagnostic (exit=${String(code)})] ${diag}`,
+      replyContent: diag,
+    };
+  }
 }
 
 /**
- * 3. SST OpenCode Adapter (`opencode serve` REST/SSE + `opencode acp`)
- * - Mode A/B/D: `POST /session` clean isolated session
- * - Mode C: `POST /session/:id/fork`
- * - ACP: `opencode acp` stdio with `session/request_permission` interception
+ * 3. SST OpenCode Adapter (`opencode serve` REST/SSE + `opencode run --format json --archived`)
  */
 export class OpenCodeAdapter extends BaseEngineAdapter {
   readonly engine = "opencode" as const;
@@ -443,11 +1020,103 @@ export class OpenCodeAdapter extends BaseEngineAdapter {
       generatedFiles: bundle.files,
     };
   }
+
+  protected async executeLiveCliTurn(
+    request: RuntimeTurnRequest,
+    target: ResolvedSpawnTarget,
+  ): Promise<RuntimeTurnResult> {
+    const { context } = request;
+    const artifactsDir = this.resolveArtifactsDir(context);
+    const bundle = buildGuardArtifactBundle(
+      artifactsDir,
+      {
+        shareId: context.shareId,
+        workspacePath: context.workspacePath,
+        permissionTier: context.permissionTier,
+        writableGlobs: context.writableGlobs,
+      },
+      true,
+    );
+
+    const systemPromptPayload = buildRuntimeSystemEnvelope(context);
+    const usesNativeFork = context.contextMode === "MODE_C_FULL_FORK";
+    const turnBody = usesNativeFork
+      ? `[Colleague (${request.guestName})]:\n${request.prompt}`
+      : buildConversationTurnPayload(request);
+    const fullPrompt = [systemPromptPayload, "", turnBody].join("\n");
+
+    const cliArgs: string[] = [
+      "run",
+      "--format",
+      "json",
+      "--archived",
+      "--thinking",
+      "--standalone",
+    ];
+    if (usesNativeFork) {
+      cliArgs.push("--session", context.rawSessionId, "--fork");
+    }
+
+    if (fullPrompt.length > 4000) {
+      const contextFile = path.join(artifactsDir, "cyf-opencode-context.md");
+      fs.writeFileSync(
+        contextFile,
+        [systemPromptPayload, "", ...(usesNativeFork ? [] : [buildConversationTurnPayload({ ...request, prompt: "" })])].join("\n"),
+        "utf8",
+      );
+      cliArgs.push(
+        "--file",
+        contextFile,
+        `[Colleague (${request.guestName})]:\n${request.prompt}`,
+      );
+    } else {
+      cliArgs.push(fullPrompt);
+    }
+
+    const strictReadOnlyConfig = JSON.stringify({
+      mcp: {},
+      permission: {
+        bash: "deny",
+        edit: context.permissionTier === "TIER_2_WORKTREE_SANDBOX" ? "allow" : "deny",
+        webfetch: "deny",
+      },
+    });
+
+    const { code, stdout, stderr, timedOut } = await this.spawnAndCollect({
+      shareId: context.shareId,
+      target,
+      args: cliArgs,
+      cwd: resolveSafeWorkingDir(context.workspacePath),
+      env: {
+        ...this.buildBaseEnv(context, bundle.guardScriptPath),
+        OPENCODE_CONFIG_CONTENT: strictReadOnlyConfig,
+      },
+    });
+
+    const parsed = parseOpenCodeJsonOutput(stdout);
+    if (parsed.reply) {
+      return {
+        blockedByGuard: false,
+        thinkingTrace:
+          parsed.thinking ||
+          `[OpenCode Live CLI (exit=${String(code)}, archived=true)]`,
+        replyContent: parsed.reply,
+      };
+    }
+
+    const diag = timedOut
+      ? "OpenCode CLI timed out waiting for model response."
+      : stderr.trim() || stdout.trim() || `OpenCode CLI exited with code ${String(code)}`;
+    return {
+      blockedByGuard: false,
+      thinkingTrace: `[OpenCode Live CLI Diagnostic (exit=${String(code)})] ${diag}`,
+      replyContent: diag,
+    };
+  }
 }
 
 /**
  * 4. DeepSeek Harness Adapter (`dsh --profile acp|sdk --patch cyf-dsh-guard-patch.yaml`)
- * Dynamically overlays a Cordis guard YAML patch stripping high-risk tools & private MCPs.
  */
 export class DshAdapter extends BaseEngineAdapter {
   readonly engine = "dsh" as const;
@@ -510,12 +1179,71 @@ export class DshAdapter extends BaseEngineAdapter {
       generatedFiles: bundle.files,
     };
   }
+
+  protected async executeLiveCliTurn(
+    request: RuntimeTurnRequest,
+    target: ResolvedSpawnTarget,
+  ): Promise<RuntimeTurnResult> {
+    const { context } = request;
+    const artifactsDir = this.resolveArtifactsDir(context);
+    const bundle = buildGuardArtifactBundle(
+      artifactsDir,
+      {
+        shareId: context.shareId,
+        workspacePath: context.workspacePath,
+        permissionTier: context.permissionTier,
+        writableGlobs: context.writableGlobs,
+      },
+      true,
+    );
+    const systemPromptPayload = buildRuntimeSystemEnvelope(context);
+    const usesNativeFork = context.contextMode === "MODE_C_FULL_FORK";
+
+    const cliArgs: string[] = [
+      "--profile",
+      "sdk",
+      "--patch",
+      bundle.dshPatchYamlPath,
+      ...(usesNativeFork ? ["--fork", context.rawSessionId] : []),
+    ];
+
+    const stdinPayload = [
+      systemPromptPayload,
+      "",
+      buildConversationTurnPayload(request),
+    ].join("\n");
+
+    const { code, stdout, stderr, timedOut } = await this.spawnAndCollect({
+      shareId: context.shareId,
+      target,
+      args: cliArgs,
+      cwd: resolveSafeWorkingDir(context.workspacePath),
+      env: this.buildBaseEnv(context, bundle.guardScriptPath),
+      stdinPayload,
+    });
+
+    const parsed = parseClaudeJsonOutput(stdout);
+    if (parsed.reply) {
+      return {
+        blockedByGuard: false,
+        thinkingTrace: parsed.thinking || `[Dsh Live CLI (exit=${String(code)})]`,
+        replyContent: parsed.reply,
+      };
+    }
+
+    const diag = timedOut
+      ? "Dsh CLI timed out waiting for model response."
+      : stderr.trim() || stdout.trim() || `Dsh CLI exited with code ${String(code)}`;
+    return {
+      blockedByGuard: false,
+      thinkingTrace: `[Dsh Live CLI Diagnostic (exit=${String(code)})] ${diag}`,
+      replyContent: diag,
+    };
+  }
 }
 
 /**
  * 5. Tencent Cloud CodeBuddy Adapter
- * Builds `codebuddy --serve --strict-mcp-config --no-session-persistence`
- * pure in-memory zero-footprint guest runtime specification.
  */
 export class CodeBuddyAdapter extends BaseEngineAdapter {
   readonly engine = "codebuddy" as const;
@@ -562,6 +1290,93 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
       strictMcpIsolated: true,
       systemPromptPayload,
       generatedFiles: bundle.files,
+    };
+  }
+
+  protected async executeLiveCliTurn(
+    request: RuntimeTurnRequest,
+    target: ResolvedSpawnTarget,
+  ): Promise<RuntimeTurnResult> {
+    const { context } = request;
+    const artifactsDir = this.resolveArtifactsDir(context);
+    const bundle = buildGuardArtifactBundle(
+      artifactsDir,
+      {
+        shareId: context.shareId,
+        workspacePath: context.workspacePath,
+        permissionTier: context.permissionTier,
+        writableGlobs: context.writableGlobs,
+      },
+      true,
+    );
+
+    const systemPromptPayload = buildRuntimeSystemEnvelope(context);
+    const systemEnvelopeFile = path.join(artifactsDir, "cyf-cb-system-envelope.txt");
+    fs.writeFileSync(systemEnvelopeFile, systemPromptPayload, "utf8");
+
+    const usesNativeFork = context.contextMode === "MODE_C_FULL_FORK";
+    const cliArgs: string[] = [
+      "-p",
+      "--output-format",
+      "json",
+      "--strict-mcp-config",
+      "--mcp-config",
+      bundle.emptyMcpConfigPath,
+      "--no-session-persistence",
+      "--settings",
+      bundle.claudeSettingsPath,
+      "--tools=Read,Glob,Grep",
+      "--permission-mode",
+      "dontAsk",
+      "--system-prompt-file",
+      systemEnvelopeFile,
+      ...(usesNativeFork ? ["--resume", context.rawSessionId, "--fork-session"] : []),
+    ];
+
+    const turnInput = usesNativeFork
+      ? `[Colleague (${request.guestName})]:\n${request.prompt}`
+      : buildConversationTurnPayload(request);
+
+    const { code, stdout, stderr, timedOut } = await this.spawnAndCollect({
+      shareId: context.shareId,
+      target,
+      args: cliArgs,
+      cwd: resolveSafeWorkingDir(context.workspacePath),
+      env: this.buildBaseEnv(context, bundle.guardScriptPath),
+      stdinPayload: turnInput,
+    });
+
+    if (code === 2) {
+      return {
+        blockedByGuard: true,
+        guardInterception: {
+          ruleId: "SENSITIVE_FILE_ACCESS",
+          targetOrPattern: "codebuddy PreToolUse Hook",
+          reason: stderr.trim() || "Blocked by Fail-Closed Hook (Exit Code 2).",
+        },
+        thinkingTrace: `[CodeBuddy Live Hook Exit 2] ${stderr.trim()}`,
+        replyContent: stderr.trim() || "Blocked by CYF Fail-Closed Guard (Exit Code 2).",
+      };
+    }
+
+    const parsed = parseClaudeJsonOutput(stdout);
+    if (parsed.reply) {
+      return {
+        blockedByGuard: false,
+        thinkingTrace:
+          parsed.thinking ||
+          `[CodeBuddy Live CLI (exit=${String(code)}, fork=${String(usesNativeFork)})]`,
+        replyContent: parsed.reply,
+      };
+    }
+
+    const diag = timedOut
+      ? "CodeBuddy CLI timed out waiting for model response."
+      : stderr.trim() || stdout.trim() || `CodeBuddy CLI exited with code ${String(code)}`;
+    return {
+      blockedByGuard: false,
+      thinkingTrace: `[CodeBuddy Live CLI Diagnostic (exit=${String(code)})] ${diag}`,
+      replyContent: diag,
     };
   }
 }

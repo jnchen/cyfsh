@@ -75,13 +75,38 @@ export interface EngineHealthStatus {
 }
 
 /**
- * Local Native Session Discovery Models
+ * CYF Canonical Conversation Protocol (IR) & Local Native Session Models
+ * Every engine adapter normalizes heterogeneous disk storage (Claude JSONL, Codex Rollout,
+ * OpenCode SQLite, Dsh Cordis/Zstd, CodeBuddy JSONL) into this unified turn schema.
  */
+export const CYF_PROTOCOL_VERSION = "0.3.0";
+
 export interface DiscoveredToolCallSummary {
   name: string;
   summary: string;
   isSensitive?: boolean;
 }
+
+export type CanonicalMessageBlock =
+  | {
+      type: "markdown";
+      text: string;
+    }
+  | {
+      type: "thinking";
+      summary: string;
+    }
+  | {
+      type: "tool_use";
+      name: string;
+      summary: string;
+      isSensitive?: boolean;
+    }
+  | {
+      type: "file_change";
+      path: string;
+      summary?: string;
+    };
 
 export interface DiscoveredMessage {
   id: string;
@@ -90,6 +115,7 @@ export interface DiscoveredMessage {
   timestamp: string;
   thinkingSummary?: string;
   toolCalls?: DiscoveredToolCallSummary[];
+  blocks?: CanonicalMessageBlock[];
 }
 
 export interface DiscoveredSession {
@@ -222,6 +248,7 @@ export interface GuestTurnMessage {
   content: string;
   createdAt: string;
   blockedByGuard?: boolean;
+  runtimeSource?: "live-cli" | "sandbox";
 }
 
 export interface GuestBootstrapView {

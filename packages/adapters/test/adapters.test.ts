@@ -12,6 +12,7 @@ import {
   DshAdapter,
   evaluateAcpPermissionRequest,
   OpenCodeAdapter,
+  resolveCliSpawnTarget,
   type RuntimeInjectedContext,
 } from "../src/index.js";
 
@@ -303,6 +304,50 @@ describe("@cyfsh/adapters — Real Fail-Closed Hook Execution & Sandbox Triggers
       context: makeContext({ engine: "dsh", ownerApprovalOnGreyZone: true }),
     });
     expect(greyZoneTurn.blockedByGuard).toBe(false);
+    expect(greyZoneTurn.runtimeSource).toBe("sandbox");
     expect(greyZoneTurn.greyZoneEscalation?.commandOrPath).toBe("pnpm test");
+  });
+
+  it("unwraps Windows .cmd shims into direct shell:false .exe or node entrypoint targets", () => {
+    const binDir = createTempWorkspace();
+    const innerExe = path.join(binDir, "node_modules", "@opencode", "cli", "bin", "opencode.exe");
+    fs.mkdirSync(path.dirname(innerExe), { recursive: true });
+    fs.writeFileSync(innerExe, "stub-exe", "utf8");
+
+    const innerJs = path.join(binDir, "node_modules", "@tencent-ai", "codebuddy-code", "bin", "codebuddy");
+    fs.mkdirSync(path.dirname(innerJs), { recursive: true });
+    fs.writeFileSync(innerJs, "console.log('ok');\n", "utf8");
+
+    const opencodeCmd = path.join(binDir, "opencode.cmd");
+    fs.writeFileSync(
+      opencodeCmd,
+      '@ECHO off\r\n"%dp0%\\node_modules\\@opencode\\cli\\bin\\opencode.exe" %*\r\n',
+      "utf8",
+    );
+
+    const codebuddyCmd = path.join(binDir, "codebuddy.cmd");
+    fs.writeFileSync(
+      codebuddyCmd,
+      '@ECHO off\r\n"%~dp0\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy" %*\r\n',
+      "utf8",
+    );
+
+    if (process.platform === "win32") {
+      const resolvedExe = resolveCliSpawnTarget("opencode", binDir);
+      expect(resolvedExe).not.toBeNull();
+      expect(resolvedExe?.command).toBe(innerExe);
+      expect(resolvedExe?.prefixArgs).toEqual([]);
+      expect(resolvedExe?.useShell).toBe(false);
+
+      const resolvedJs = resolveCliSpawnTarget("codebuddy", binDir);
+      expect(resolvedJs).not.toBeNull();
+      expect(resolvedJs?.command).toBe(process.execPath);
+      expect(resolvedJs?.prefixArgs).toEqual([innerJs]);
+      expect(resolvedJs?.useShell).toBe(false);
+    } else {
+      const resolvedAbs = resolveCliSpawnTarget(innerExe);
+      expect(resolvedAbs?.command).toBe(innerExe);
+      expect(resolvedAbs?.useShell).toBe(false);
+    }
   });
 });

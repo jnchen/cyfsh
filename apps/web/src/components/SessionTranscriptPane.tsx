@@ -15,7 +15,7 @@ import {
 } from "@phosphor-icons/react";
 import { formatClockTime } from "../lib/format";
 import { useI18n } from "../lib/i18n";
-import { FormattedMessageText } from "./BrandAndBadges";
+import { MarkdownRenderer } from "./MarkdownRenderer";
 
 export interface SessionTranscriptPaneProps {
   session: DiscoveredSessionDetail | null;
@@ -40,7 +40,7 @@ function MessageTraceDrawer({ message }: { message: DiscoveredMessage }) {
   }
 
   return (
-    <div className="mb-2.5">
+    <div className={message.content.trim().length > 0 ? "mb-2.5 max-w-full" : "max-w-full"}>
       <button
         type="button"
         onClick={(e) => {
@@ -56,24 +56,28 @@ function MessageTraceDrawer({ message }: { message: DiscoveredMessage }) {
       {open && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="mt-2 space-y-2 rounded-xl border-l-2 border-slate-200 pl-3.5 text-xs text-slate-500 dark:border-zinc-700 dark:text-zinc-400"
+          className="mt-2 max-w-full space-y-2 overflow-hidden rounded-xl border-l-2 border-slate-200 pl-3.5 text-xs text-slate-500 dark:border-zinc-700 dark:text-zinc-400"
         >
           {hasThinking && (
-            <p className="leading-relaxed whitespace-pre-wrap">{message.thinkingSummary}</p>
+            <p className="leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {message.thinkingSummary}
+            </p>
           )}
 
           {message.toolCalls && message.toolCalls.length > 0 && (
-            <div className="space-y-1">
+            <div className="max-h-60 space-y-1 overflow-y-auto pr-1">
               {message.toolCalls.map((tc, index) => (
                 <div
                   key={`${message.id}_tc_${index}`}
-                  className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-600 dark:bg-zinc-900 dark:text-zinc-300"
+                  className="flex max-w-full items-center gap-2 overflow-hidden rounded-lg bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-600 dark:bg-zinc-900 dark:text-zinc-300"
                 >
                   <TerminalWindow size={13} className="shrink-0 text-slate-400" />
-                  <span className="font-medium">{tc.name}</span>
-                  <span className="truncate text-slate-400 dark:text-zinc-500">{tc.summary}</span>
+                  <span className="shrink-0 font-medium">{tc.name}</span>
+                  <span className="min-w-0 flex-1 truncate text-slate-400 dark:text-zinc-500">
+                    {tc.summary}
+                  </span>
                   {tc.isSensitive && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-medium text-rose-600 dark:bg-rose-950/60 dark:text-rose-300">
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-medium text-rose-600 dark:bg-rose-950/60 dark:text-rose-300">
                       <ShieldWarning size={11} />
                       <span>{m.transcript.sensitiveStripped}</span>
                     </span>
@@ -106,7 +110,7 @@ export function SessionTranscriptPane({
   return (
     <section
       aria-label={m.transcript.ariaLabel}
-      className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white dark:bg-zinc-950"
+      className="relative z-10 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white dark:bg-zinc-950"
     >
       {loading ? (
         <div className="mx-auto w-full max-w-3xl space-y-6 px-4 py-8 sm:px-8">
@@ -130,7 +134,7 @@ export function SessionTranscriptPane({
         </div>
       ) : (
         <>
-          <div className="flex-1 overflow-y-auto">
+          <div className="flex-1 overflow-x-hidden overflow-y-auto">
             <div className="mx-auto w-full max-w-3xl space-y-6 px-4 pt-6 pb-28 sm:px-8">
               {session.messages.map((msg, idx) => {
                 const selectable =
@@ -138,12 +142,13 @@ export function SessionTranscriptPane({
                 const isChecked = selectedMessageIds.includes(msg.id);
                 const isUser = msg.role === "user";
                 const isAssistant = msg.role === "assistant";
+                const hasContent = msg.content.trim().length > 0;
 
                 return (
                   <article
                     key={msg.id}
                     onClick={selectable ? () => onToggleMessage(msg.id) : undefined}
-                    className={`group relative transition-all ${
+                    className={`group relative min-w-0 max-w-full transition-all ${
                       selectable
                         ? `cursor-pointer rounded-2xl p-3 -mx-3 ${
                             isChecked
@@ -153,7 +158,7 @@ export function SessionTranscriptPane({
                         : ""
                     }`}
                   >
-                    <div className="flex items-start gap-3">
+                    <div className="flex min-w-0 max-w-full items-start gap-3">
                       {selectable && (
                         <button
                           type="button"
@@ -178,9 +183,9 @@ export function SessionTranscriptPane({
                       )}
 
                       {isUser ? (
-                        <div className="ml-auto flex max-w-[85%] flex-col items-end sm:max-w-[78%]">
-                          <div className="rounded-2xl rounded-tr-sm bg-[#f3f5f8] px-4 py-3 text-[14px] leading-[1.65] text-slate-800 whitespace-pre-wrap break-words dark:bg-zinc-800/90 dark:text-zinc-100">
-                            <FormattedMessageText content={msg.content} />
+                        <div className="ml-auto flex min-w-0 max-w-[85%] flex-col items-end sm:max-w-[78%]">
+                          <div className="max-w-full min-w-0 overflow-hidden rounded-2xl rounded-tr-sm bg-[#f3f5f8] px-4 py-3 text-slate-800 dark:bg-zinc-800/90 dark:text-zinc-100">
+                            <MarkdownRenderer content={msg.content} />
                           </div>
                           <div className="mt-1 flex items-center gap-2 px-1 text-[11px] text-slate-400 opacity-0 transition-opacity group-hover:opacity-100 dark:text-zinc-500">
                             {selectable && isChecked && (
@@ -192,17 +197,19 @@ export function SessionTranscriptPane({
                           </div>
                         </div>
                       ) : (
-                        <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                        <div className="flex min-w-0 max-w-full flex-1 items-start gap-3.5">
                           <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-50 text-blue-600 ring-1 ring-blue-100 dark:bg-blue-950/60 dark:text-blue-400 dark:ring-blue-900/50">
                             <Sparkle size={14} weight="fill" />
                           </div>
 
-                          <div className="min-w-0 flex-1">
+                          <div className="min-w-0 max-w-full flex-1 overflow-hidden">
                             {isAssistant && <MessageTraceDrawer message={msg} />}
 
-                            <div className="text-[14px] leading-[1.72] text-slate-800 whitespace-pre-wrap break-words dark:text-zinc-200">
-                              <FormattedMessageText content={msg.content} />
-                            </div>
+                            {hasContent && (
+                              <div className="min-w-0 max-w-full text-slate-800 dark:text-zinc-200">
+                                <MarkdownRenderer content={msg.content} />
+                              </div>
+                            )}
 
                             <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-400 opacity-0 transition-opacity group-hover:opacity-100 dark:text-zinc-500">
                               <span>
@@ -230,7 +237,7 @@ export function SessionTranscriptPane({
           </div>
 
           {pickingMode && (
-            <div className="pointer-events-none absolute right-0 bottom-5 left-0 flex justify-center px-4">
+            <div className="pointer-events-none absolute right-0 bottom-5 left-0 z-20 flex justify-center px-4">
               <div className="pointer-events-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/90 bg-white/95 px-4 py-3 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700 dark:text-zinc-200">
                   <span className="font-medium">

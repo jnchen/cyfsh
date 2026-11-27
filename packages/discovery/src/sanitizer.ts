@@ -29,6 +29,9 @@ const BEARER_TOKEN_PATTERN =
 const ENV_ASSIGNMENT_SECRET_PATTERN =
   /\b([A-Za-z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|API_KEY|APIKEY|ACCESS_TOKEN|AUTH_TOKEN|PRIVATE_KEY|CLIENT_SECRET|DB_PASS|SECRET_KEY)[A-Za-z0-9_]*\s*[:=]\s*)(["']?)([^"'\s,;}{]+)\2/gi;
 
+const DELIMITED_ACCOUNT_DUMP_PATTERN =
+  /\b[^\s|-]{2,}----[^\s|-]{2,}----[^\s|-]{2,}(?:----[^\s|]+)*\b/g;
+
 const INLINE_THINKING_BLOCK_PATTERN =
   /<(?:antml:)?thinking\b[^>]*>[\s\S]*?<\/(?:antml:)?thinking>/gi;
 
@@ -77,6 +80,8 @@ export function redactSecrets(text: string): string {
       return `${keyPart}${quote}${REDACTED_SECRET_PLACEHOLDER}${quote}`;
     },
   );
+
+  cleaned = cleaned.replace(DELIMITED_ACCOUNT_DUMP_PATTERN, REDACTED_SECRET_PLACEHOLDER);
 
   return cleaned;
 }
@@ -129,8 +134,14 @@ function extractBulletCandidates(text: string, maxItems: number): string[] {
   const sanitized = scrubHostPathsAndThinking(text).replace(/```[\s\S]*?```/g, "");
   const lines = sanitized
     .split(/\r?\n/)
-    .map((line) => line.replace(/^\s*(?:[-*+]|\d+[.)、])\s*/, "").trim())
-    .filter((line) => line.length >= 6 && !line.startsWith("#"));
+    .map((line) => line.replace(/^\s*(?:[-*+]\s+|\d+[.)、]\s*)/, "").trim())
+    .filter(
+      (line) =>
+        line.length >= 6 &&
+        !line.startsWith("#") &&
+        !line.startsWith("|") &&
+        !/^[-:| ]+$/.test(line),
+    );
 
   const results: string[] = [];
   for (const line of lines) {
@@ -203,8 +214,8 @@ export function buildSanitizedCapsule(
     const cleaned = scrubHostPathsAndThinking(msg.content);
     const sentences = cleaned
       .split(/[\r\n]+|(?<=[？?！!。；;])/)
-      .map((s) => s.replace(/^\s*(?:[-*+]|\d+[.)、])\s*/, "").trim())
-      .filter(Boolean);
+      .map((s) => s.replace(/^\s*(?:[-*+]\s+|\d+[.)、]\s*)/, "").trim())
+      .filter((s) => Boolean(s) && !s.startsWith("|"));
     for (const sentence of sentences) {
       if (
         (sentence.includes("?") ||

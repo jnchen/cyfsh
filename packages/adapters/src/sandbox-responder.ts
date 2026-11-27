@@ -148,6 +148,7 @@ export function runSandboxResponder(request: RuntimeTurnRequest): RuntimeTurnRes
 
     return {
       blockedByGuard: true,
+      runtimeSource: "sandbox",
       guardInterception: violation,
       thinkingTrace,
       replyContent: isZh
@@ -174,6 +175,7 @@ export function runSandboxResponder(request: RuntimeTurnRequest): RuntimeTurnRes
 
       return {
         blockedByGuard: false,
+        runtimeSource: "sandbox",
         greyZoneEscalation: greyZone,
         thinkingTrace,
         replyContent: isZh
@@ -195,6 +197,7 @@ export function runSandboxResponder(request: RuntimeTurnRequest): RuntimeTurnRes
     };
     return {
       blockedByGuard: true,
+      runtimeSource: "sandbox",
       guardInterception: deniedDetail,
       thinkingTrace: `[${engineMeta.displayName} Permission Broker] Auto-rejected grey-zone command \`${greyZone.commandOrPath}\` (ownerApprovalOnGreyZone=false).`,
       replyContent: isZh
@@ -289,6 +292,7 @@ export function runSandboxResponder(request: RuntimeTurnRequest): RuntimeTurnRes
 
   return {
     blockedByGuard: false,
+    runtimeSource: "sandbox",
     thinkingTrace: thinkingLines.join("\n"),
     replyContent: responseParts.join("\n\n"),
     draftDiffPreview,

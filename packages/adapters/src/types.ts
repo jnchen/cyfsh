@@ -122,10 +122,17 @@ export interface GuardInterceptionDetail {
   reason: string;
 }
 
+export interface ResolvedSpawnTarget {
+  command: string;
+  prefixArgs: string[];
+  useShell: boolean;
+}
+
 export interface RuntimeTurnResult {
   replyContent: string;
   thinkingTrace: string;
   blockedByGuard: boolean;
+  runtimeSource?: "live-cli" | "sandbox";
   guardInterception?: GuardInterceptionDetail;
   greyZoneEscalation?: PendingGreyZoneEscalation;
   draftDiffPreview?: string;

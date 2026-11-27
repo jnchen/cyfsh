@@ -258,6 +258,21 @@ export function OwnerStudioView() {
     return buildFullShareUrl(activeShareId, `/s/${activeShareId}`, activeGuestSecret);
   }, [activeShareId, activeGuestSecret, latestMintedUrl]);
 
+  const handleSelectEngine = useCallback(
+    (nextEngine: AgentEngineId | "ALL") => {
+      setSelectedEngine(nextEngine);
+      if (nextEngine !== "ALL") {
+        setSelectedSessionId((prevId) => {
+          const current = sessions.find((s) => s.id === prevId);
+          if (current && current.engine === nextEngine) {
+            return prevId;
+          }
+          return sessions.find((s) => s.engine === nextEngine)?.id ?? prevId;
+        });
+      }
+    },
+    [sessions],
+  );
   const handleToggleSidebar = () => {
     if (window.innerWidth < 1024) {
       setMobileSidebarOpen((prev) => !prev);
@@ -343,7 +358,7 @@ export function OwnerStudioView() {
   return (
     <div className="flex h-[100dvh] w-full overflow-hidden bg-white text-slate-900 dark:bg-zinc-950 dark:text-zinc-100">
       {desktopSidebarOpen && (
-        <div className="hidden h-full w-[276px] shrink-0 lg:block">
+        <div className="relative z-20 hidden h-full w-[276px] shrink-0 lg:block">
           <SessionExplorerPane
             sessions={sessions}
             loading={discoveryLoading}
@@ -353,7 +368,7 @@ export function OwnerStudioView() {
             selectedSessionId={selectedSessionId}
             selectedEngine={selectedEngine}
             searchQuery={searchQuery}
-            onSelectEngine={setSelectedEngine}
+            onSelectEngine={handleSelectEngine}
             onSearchChange={setSearchQuery}
             onSelectSession={(id) => {
               setSelectedSessionId(id);
@@ -391,7 +406,7 @@ export function OwnerStudioView() {
                 selectedSessionId={selectedSessionId}
                 selectedEngine={selectedEngine}
                 searchQuery={searchQuery}
-                onSelectEngine={setSelectedEngine}
+                onSelectEngine={handleSelectEngine}
                 onSearchChange={setSearchQuery}
                 onSelectSession={(id) => {
                   setSelectedSessionId(id);

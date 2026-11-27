@@ -142,18 +142,22 @@ function extractClaudeSessionCore(
       continue;
     }
 
-    if (rec.isMeta === true) {
+    if (
+      rec.isMeta === true ||
+      rec.isSidechain === true ||
+      rec.isCompactSummary === true
+    ) {
       continue;
     }
 
     const nestedMsg = isJsonRecord(rec.message) ? rec.message : undefined;
     const roleRaw =
       asNonEmptyString(nestedMsg?.role) ??
-      (recordType === "user" || recordType === "assistant" || recordType === "system"
+      (recordType === "user" || recordType === "assistant"
         ? recordType
         : asNonEmptyString(rec.role));
 
-    if (roleRaw !== "user" && roleRaw !== "assistant" && roleRaw !== "system") {
+    if (roleRaw !== "user" && roleRaw !== "assistant") {
       continue;
     }
 
@@ -163,6 +167,14 @@ function extractClaudeSessionCore(
     }
 
     const rawContent = nestedMsg ? nestedMsg.content : rec.content;
+    if (
+      roleRaw === "user" &&
+      Array.isArray(rawContent) &&
+      rawContent.some((item) => isJsonRecord(item) && item.type === "tool_result")
+    ) {
+      continue;
+    }
+
     const { textParts, thinkingParts, toolCalls, hasOnlyToolResult } =
       extractClaudeBlocks(rawContent, includeDetails);
 
@@ -178,11 +190,8 @@ function extractClaudeSessionCore(
       }
     }
 
-    let contentText = textParts.join("\n").trim();
-    if (!contentText && toolCalls.length > 0 && roleRaw === "assistant") {
-      contentText = `[调用工具: ${toolCalls.map((t) => t.name).join(", ")}]`;
-    }
-    if (!contentText) {
+    const contentText = textParts.join("\n").trim();
+    if (!contentText && thinkingParts.length === 0 && toolCalls.length === 0) {
       continue;
     }
 

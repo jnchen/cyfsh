@@ -274,11 +274,8 @@ function extractDshSessionCore(
     const { text, thinking } = extractDshTextAndThinking(sourceObj, includeDetails);
     const toolCalls = extractDshToolCalls(sourceObj, includeDetails);
 
-    let finalContent = text;
-    if (!finalContent && toolCalls.length > 0 && rawRole === "assistant") {
-      finalContent = `[调用工具: ${toolCalls.map((t) => t.name).join(", ")}]`;
-    }
-    if (!finalContent) {
+    const finalContent = text;
+    if (!finalContent && !thinking && toolCalls.length === 0) {
       continue;
     }
 

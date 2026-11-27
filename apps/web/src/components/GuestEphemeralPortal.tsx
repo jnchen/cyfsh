@@ -32,10 +32,10 @@ import {
 import { useI18n } from "../lib/i18n";
 import {
   CyfBrandMark,
-  FormattedMessageText,
   LanguageSwitchButton,
   ThemeSwitchButton,
 } from "./BrandAndBadges";
+import { MarkdownRenderer } from "./MarkdownRenderer";
 
 export interface GuestEphemeralPortalProps {
   shareId: string;
@@ -115,7 +115,17 @@ export function GuestEphemeralPortal({
     try {
       const state = await fetchGuestBootstrapState(shareId, guestToken);
       if (state) {
-        setBootstrap(state);
+        setBootstrap((prev) => {
+          if (!prev) return state;
+          const serverIds = new Set(state.guestMessages.map((mItem) => mItem.id));
+          const pendingOptimistic = prev.guestMessages.filter(
+            (mItem) => mItem.id.startsWith("opt_") && state.usedTurns <= prev.usedTurns && !serverIds.has(mItem.id),
+          );
+          return {
+            ...state,
+            guestMessages: [...state.guestMessages, ...pendingOptimistic],
+          };
+        });
         if (
           state.status === "REVOKED" ||
           state.status === "MERGED" ||
@@ -251,12 +261,19 @@ export function GuestEphemeralPortal({
       const res = await sendGuestTurnMessage(shareId, guestToken, { content: clean });
       setBootstrap((prev) => {
         if (!prev) return prev;
-        const withoutOptimistic = prev.guestMessages.filter((msg) => msg.id !== optimisticUser.id);
+        const incomingIds = new Set([
+          optimisticUser.id,
+          res.guestTurn.id,
+          res.reply.id,
+        ]);
+        const withoutDuplicates = prev.guestMessages.filter(
+          (msg) => !incomingIds.has(msg.id),
+        );
         return {
           ...prev,
           status: res.shareStatus,
           usedTurns: res.usedTurns,
-          guestMessages: [...withoutOptimistic, res.guestTurn, res.reply],
+          guestMessages: [...withoutDuplicates, res.guestTurn, res.reply],
         };
       });
       if (
@@ -517,18 +534,23 @@ export function GuestEphemeralPortal({
     >
       {renderMinimalHeader(bootstrap.topic, bootstrap.hostDisplayName, headerRightMeta)}
 
-      <main className="flex-1 overflow-y-auto">
+      <main className="flex-1 overflow-x-hidden overflow-y-auto">
         <div className="mx-auto flex w-full max-w-3xl flex-col space-y-6 px-4 pt-6 pb-8 sm:px-6">
           {isBlindOrClean ? (
-            <section className="rounded-2xl bg-[#f7f8fa] p-5 dark:bg-zinc-900/80">
+            <section className="max-w-full overflow-hidden rounded-2xl bg-[#f7f8fa] p-5 dark:bg-zinc-900/80">
               <div className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
                 {m.guest.briefHeader}
               </div>
-              <p className="mt-1.5 text-[13px] leading-relaxed text-slate-600 whitespace-pre-wrap dark:text-zinc-300">
-                {bootstrap.publicBriefSummary
-                  ? bootstrap.publicBriefSummary
-                  : m.guest.defaultBrief(bootstrap.topic)}
-              </p>
+              <div className="mt-1.5 text-slate-600 dark:text-zinc-300">
+                <MarkdownRenderer
+                  compact
+                  content={
+                    bootstrap.publicBriefSummary
+                      ? bootstrap.publicBriefSummary
+                      : m.guest.defaultBrief(bootstrap.topic)
+                  }
+                />
+              </div>
 
               {bootstrap.suggestedPrompts.length > 0 &&
                 bootstrap.guestMessages.length === 0 &&
@@ -597,9 +619,12 @@ export function GuestEphemeralPortal({
 
             if (isGuest) {
               return (
-                <article key={turn.id} className="ml-auto flex max-w-[85%] flex-col items-end sm:max-w-[78%]">
-                  <div className="rounded-2xl rounded-tr-sm bg-[#eff6ff] px-4 py-3 text-[14px] leading-[1.65] text-slate-900 ring-1 ring-blue-100 whitespace-pre-wrap break-words dark:bg-blue-950/60 dark:text-blue-50 dark:ring-blue-900/50">
-                    {turn.content}
+                <article
+                  key={turn.id}
+                  className="ml-auto flex min-w-0 max-w-[85%] flex-col items-end sm:max-w-[78%]"
+                >
+                  <div className="max-w-full min-w-0 overflow-hidden rounded-2xl rounded-tr-sm bg-[#eff6ff] px-4 py-3 text-slate-900 ring-1 ring-blue-100 dark:bg-blue-950/60 dark:text-blue-50 dark:ring-blue-900/50">
+                    <MarkdownRenderer content={turn.content} />
                   </div>
                   <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-slate-400 dark:text-zinc-500">
                     <span>{turn.guestName ?? (guestName || m.guest.youFallback)}</span>
@@ -614,25 +639,27 @@ export function GuestEphemeralPortal({
               return (
                 <article
                   key={turn.id}
-                  className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-100"
+                  className="max-w-full overflow-hidden rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-100"
                 >
                   <div className="flex items-center gap-1.5 font-semibold">
                     <ShieldWarning size={15} weight="fill" className="text-amber-600 dark:text-amber-400" />
                     <span>{m.guest.sandboxNotice}</span>
                   </div>
-                  <p className="mt-1.5 leading-relaxed whitespace-pre-wrap">{turn.content}</p>
+                  <p className="mt-1.5 leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
+                    {turn.content}
+                  </p>
                 </article>
               );
             }
 
             return (
-              <article key={turn.id} className="flex items-start gap-3.5">
+              <article key={turn.id} className="flex min-w-0 max-w-full items-start gap-3.5">
                 <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-50 text-blue-600 ring-1 ring-blue-100 dark:bg-blue-950/60 dark:text-blue-400 dark:ring-blue-900/50">
                   <Sparkle size={14} weight="fill" />
                 </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-[14px] leading-[1.72] text-slate-800 whitespace-pre-wrap break-words dark:text-zinc-200">
-                    <FormattedMessageText content={turn.content} />
+                <div className="min-w-0 max-w-full flex-1 overflow-hidden">
+                  <div className="min-w-0 max-w-full text-slate-800 dark:text-zinc-200">
+                    <MarkdownRenderer content={turn.content} />
                   </div>
                   <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-400 dark:text-zinc-500">
                     <span>{m.guest.agentLabel}</span>

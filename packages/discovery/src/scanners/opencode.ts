@@ -20,11 +20,13 @@ import {
   finalizeSessionSummary,
   isDirectory,
   isJsonRecord,
+  isPlaceholderSessionTitle,
   isRegularFile,
   type JsonRecord,
   parseTimestampToIso,
   runWithConcurrency,
   safeStatDates,
+  sanitizeAndFilterUserPrompt,
   summarizeThinking,
   summarizeToolCall,
   walkFiles,
@@ -363,18 +365,29 @@ function extractSessionSummariesFromOpenCodeDb(
     let explicitTitle =
       sqlValToString(sRow.title) ?? asNonEmptyString(sData?.title);
 
-    // Only touch `part` with LIMIT 3 if this specific session has no explicit title
+    if (explicitTitle && isPlaceholderSessionTitle(explicitTitle)) {
+      explicitTitle = undefined;
+    }
+
+    // Touch `part` with LIMIT 6 when session has no real explicit title (or had `New session - ...`)
     if (!explicitTitle && partCols.has("session_id") && partCols.has("data")) {
       const sampleParts = db
-        .prepare('SELECT "data" FROM "part" WHERE "session_id" = ? LIMIT 4')
+        .prepare('SELECT "data" FROM "part" WHERE "session_id" = ? LIMIT 6')
         .all(rawSessionId) as SqlRow[];
       for (const sp of sampleParts) {
         const pd = parseJsonColumn(sp.data);
         if ((pd?.type === "text" || !pd?.type) && typeof pd?.text === "string" && pd.text.trim()) {
-          explicitTitle = pd.text.trim();
-          break;
+          const cleaned = sanitizeAndFilterUserPrompt(pd.text);
+          if (cleaned) {
+            explicitTitle = cleaned;
+            break;
+          }
         }
       }
+    }
+
+    if (explicitTitle && /^\[CE_BTW_SIDE_QUERY\]/i.test(explicitTitle.trim())) {
+      continue;
     }
 
     const gitBranch =
@@ -667,11 +680,8 @@ function parseSingleSessionFromOpenCodeDb(
       }
     }
 
-    let finalContent = textChunks.join("\n").trim();
-    if (!finalContent && toolCalls.length > 0 && roleStr === "assistant") {
-      finalContent = `[调用工具: ${toolCalls.map((t) => t.name).join(", ")}]`;
-    }
-    if (!finalContent) {
+    const finalContent = textChunks.join("\n").trim();
+    if (!finalContent && thinkingChunks.length === 0 && toolCalls.length === 0) {
       continue;
     }
 

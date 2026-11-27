@@ -776,4 +776,286 @@ describe("@cyfsh/discovery — 5-Engine Isolated Native Session Discovery Suite"
     expect(detail).not.toBeNull();
     expect(detail?.messages.length).toBe(60);
   });
+
+  it("normalizes multi-step tool turns into Canonical Conversation Protocol blocks and strips system/subagent noise", async () => {
+    // 1. Claude Code session with [CE_BTW_SIDE_QUERY], <command-name>, isSidechain, and 6 consecutive tool steps
+    const claudeProj = path.join(isolatedRoots["claude-code"]!, "-Users-dev-canonical-app");
+    await fsp.mkdir(claudeProj, { recursive: true });
+    await fsp.writeFile(
+      path.join(claudeProj, "canon-claude-01.jsonl"),
+      [
+        JSON.stringify({
+          type: "user",
+          sessionId: "canon-claude-01",
+          cwd: "/Users/dev/canonical-app",
+          timestamp: "2026-11-27T01:00:00.000Z",
+          message: {
+            role: "user",
+            content: "<command-name>/clear</command-name>",
+          },
+        }),
+        JSON.stringify({
+          type: "user",
+          sessionId: "canon-claude-01",
+          cwd: "/Users/dev/canonical-app",
+          timestamp: "2026-11-27T01:00:02.000Z",
+          message: {
+            role: "user",
+            content: "[CE_BTW_SIDE_QUERY] 顺便问个无关问题",
+          },
+        }),
+        JSON.stringify({
+          type: "user",
+          sessionId: "canon-claude-01",
+          cwd: "/Users/dev/canonical-app",
+          timestamp: "2026-11-27T01:00:05.000Z",
+          message: {
+            role: "user",
+            content:
+              "<system-reminder>Internal reminder</system-reminder>\n<USER_REQUEST>\n重构订单退款状态机并消除并发回调竞态\n</USER_REQUEST>",
+          },
+        }),
+        // 4 consecutive tool-only assistant frames + tool_result user frames (must NOT create 4 '[调用工具: ...]' bubbles!)
+        ...["Read", "Grep", "Bash", "Edit"].flatMap((toolName, idx) => [
+          JSON.stringify({
+            type: "assistant",
+            sessionId: "canon-claude-01",
+            timestamp: `2026-11-27T01:00:1${idx}.000Z`,
+            message: {
+              role: "assistant",
+              content: [
+                { type: "thinking", thinking: `Step ${idx + 1} analysis` },
+                {
+                  type: "tool_use",
+                  name: toolName,
+                  input: { file_path: `src/step-${idx + 1}.ts` },
+                },
+              ],
+            },
+          }),
+          JSON.stringify({
+            type: "user",
+            sessionId: "canon-claude-01",
+            timestamp: `2026-11-27T01:00:1${idx}.500Z`,
+            message: {
+              role: "user",
+              content: [
+                {
+                  type: "tool_result",
+                  tool_use_id: `tu_${idx}`,
+                  content: "ok",
+                },
+              ],
+            },
+          }),
+        ]),
+        // Subagent sidechain frame (must be ignored)
+        JSON.stringify({
+          type: "assistant",
+          isSidechain: true,
+          sessionId: "canon-claude-01",
+          timestamp: "2026-11-27T01:00:18.000Z",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "SIDECHAIN_NOISE_DO_NOT_EMIT" }],
+          },
+        }),
+        // Final assistant conclusion in Markdown
+        JSON.stringify({
+          type: "assistant",
+          sessionId: "canon-claude-01",
+          timestamp: "2026-11-27T01:00:25.000Z",
+          message: {
+            role: "assistant",
+            content: [
+              {
+                type: "text",
+                text: "## 退款状态机收敛方案\n\n- 使用乐观锁版本号拦截乱序回调",
+              },
+            ],
+          },
+        }),
+      ].join("\n"),
+      "utf8",
+    );
+
+    // 2. Codex session with AGENTS.md injection, <environment_context>, <subagent_notification>, PLUS a subagent rollout file
+    const codexDir = path.join(isolatedRoots.codex!, "2026", "11", "27");
+    await fsp.mkdir(codexDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(codexDir, "rollout-main.jsonl"),
+      [
+        JSON.stringify({
+          timestamp: "2026-11-27T02:00:00.000Z",
+          type: "session_meta",
+          payload: { id: "codex-canon-main", cwd: "/srv/pay-core", model: "gpt-5-codex" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-11-27T02:00:01.000Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "# AGENTS.md instructions for /srv/pay-core\n<INSTRUCTIONS>..." }],
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-11-27T02:00:02.000Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "<environment_context><cwd>/srv/pay-core</cwd></environment_context>" }],
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-11-27T02:00:03.000Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "统一清结算对账批次号幂等键格式" }],
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-11-27T02:00:04.000Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "<subagent_notification>{\"agent_id\":\"sub_1\",\"status\":\"completed\"}</subagent_notification>" }],
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-11-27T02:00:08.000Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: "建议采用 `date + merchant_id + batch_seq` 组合唯一索引。" }],
+          },
+        }),
+      ].join("\n"),
+      "utf8",
+    );
+
+    // Subagent child rollout — must be completely excluded from top-level session list
+    await fsp.writeFile(
+      path.join(codexDir, "rollout-subagent.jsonl"),
+      [
+        JSON.stringify({
+          timestamp: "2026-11-27T02:00:03.500Z",
+          type: "session_meta",
+          payload: {
+            id: "codex-subagent-child",
+            cwd: "/srv/pay-core",
+            source: { subagent: { thread_spawn: { parent_thread_id: "codex-canon-main" } } },
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-11-27T02:00:03.600Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "Subagent internal task" }],
+          },
+        }),
+      ].join("\n"),
+      "utf8",
+    );
+
+    const registry = createDiscoveryRegistry({
+      roots: isolatedRoots,
+      includeSamples: false,
+    });
+
+    const claudeDetail = await registry.getSessionDetail("canon-claude-01");
+    expect(claudeDetail).not.toBeNull();
+    expect(claudeDetail?.title).toBe("重构订单退款状态机并消除并发回调竞态");
+    // Exactly 1 clean user message + 1 coalesced canonical assistant turn!
+    expect(claudeDetail?.messages).toHaveLength(2);
+    expect(claudeDetail?.messages[0]?.content).toBe("重构订单退款状态机并消除并发回调竞态");
+    expect(claudeDetail?.messages[1]?.content).toContain("## 退款状态机收敛方案");
+    expect(claudeDetail?.messages[1]?.content).not.toContain("[调用工具");
+    expect(claudeDetail?.messages[1]?.content).not.toContain("SIDECHAIN_NOISE_DO_NOT_EMIT");
+    expect(claudeDetail?.messages[1]?.toolCalls).toHaveLength(4);
+    expect(claudeDetail?.messages[1]?.blocks?.some((b) => b.type === "tool_use")).toBe(true);
+    expect(claudeDetail?.messages[1]?.blocks?.some((b) => b.type === "markdown")).toBe(true);
+
+    const codexList = await registry.listSessions({ engine: "codex" });
+    expect(codexList).toHaveLength(1);
+    expect(codexList[0]?.rawSessionId).toBe("codex-canon-main");
+    expect(codexList[0]?.title).toBe("统一清结算对账批次号幂等键格式");
+
+    const codexDetail = await registry.getSessionDetail("codex-canon-main");
+    expect(codexDetail?.messages).toHaveLength(2);
+    expect(codexDetail?.messages[0]?.content).toBe("统一清结算对账批次号幂等键格式");
+
+    // 3. CodeBuddy v2 JSONL format (`input_text` + `<system-reminder>` + `reasoning` + `output_text` + `custom-title`)
+    const cbV2Dir = path.join(isolatedRoots.codebuddy!, "c-Codes-ai-pay-v2");
+    await fsp.mkdir(cbV2Dir, { recursive: true });
+    await fsp.writeFile(
+      path.join(cbV2Dir, "cb-v2-99.jsonl"),
+      [
+        JSON.stringify({
+          type: "custom-title",
+          customTitle: "先享后付免密签约状态对账",
+          sessionId: "cb-v2-99",
+          cwd: "C:\\Codes\\ai\\pay-v2",
+        }),
+        JSON.stringify({
+          type: "message",
+          role: "user",
+          sessionId: "cb-v2-99",
+          cwd: "C:\\Codes\\ai\\pay-v2",
+          timestamp: 1795760000000,
+          content: [
+            {
+              type: "input_text",
+              text: '<system-reminder data-role="memory">Internal memory</system-reminder>',
+            },
+            {
+              type: "input_text",
+              text: "请核对免密扣款失败后的阶梯重试时间间隔。",
+            },
+          ],
+        }),
+        JSON.stringify({
+          type: "reasoning",
+          sessionId: "cb-v2-99",
+          timestamp: 1795760005000,
+          providerData: { model: "hy4-flash-free" },
+          rawContent: [{ type: "reasoning_text", text: "分析微信支付扣款退避窗口。" }],
+        }),
+        JSON.stringify({
+          type: "message",
+          role: "assistant",
+          sessionId: "cb-v2-99",
+          timestamp: 1795760010000,
+          providerData: { model: "hy4-flash-free" },
+          content: [
+            {
+              type: "output_text",
+              text: "建议采用 **1m / 5m / 30m / 2h** 四级退避重试，并在第 4 次失败后转人工预警。",
+            },
+          ],
+        }),
+      ].join("\n"),
+      "utf8",
+    );
+
+    const freshRegistry = createDiscoveryRegistry({
+      roots: isolatedRoots,
+      includeSamples: false,
+    });
+    const cbV2Detail = await freshRegistry.getSessionDetail("cb-v2-99");
+    expect(cbV2Detail).not.toBeNull();
+    expect(cbV2Detail?.title).toBe("先享后付免密签约状态对账");
+    expect(cbV2Detail?.model).toBe("hy4-flash-free");
+    expect(cbV2Detail?.messages).toHaveLength(2);
+    expect(cbV2Detail?.messages[0]?.content).toBe("请核对免密扣款失败后的阶梯重试时间间隔。");
+    expect(cbV2Detail?.messages[1]?.content).toContain("1m / 5m / 30m / 2h");
+    expect(cbV2Detail?.messages[1]?.thinkingSummary).toContain("微信支付扣款退避窗口");
+  });
 });

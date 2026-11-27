@@ -102,8 +102,29 @@ function extractCodexSessionCore(
   let workspacePath = "";
   let gitBranch: string | undefined;
   let model: string | undefined;
-  let explicitTitle: string | undefined;
+  let isSubagentRollout = false;
 
+  const isCodexSubagentMeta = (meta: JsonRecord): boolean => {
+    if (asNonEmptyString(meta.parent_thread_id) ?? asNonEmptyString(meta.parentThreadId)) {
+      return true;
+    }
+    const threadSource =
+      asNonEmptyString(meta.thread_source) ?? asNonEmptyString(meta.threadSource);
+    if (threadSource === "subagent" || threadSource === "sub_agent") {
+      return true;
+    }
+    if (meta.source === "subagent" || meta.source === "sub_agent") {
+      return true;
+    }
+    if (isJsonRecord(meta.source)) {
+      if (meta.source.subagent || meta.source.sub_agent || meta.source.subAgent) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  let explicitTitle: string | undefined;
   const messages: DiscoveredMessage[] = [];
   let pendingThinking: string[] = [];
   let pendingToolCalls: DiscoveredToolCallSummary[] = [];
@@ -179,6 +200,9 @@ function extractCodexSessionCore(
     const payload = isJsonRecord(rec.payload) ? rec.payload : undefined;
 
     if (topType === "session_meta" && payload) {
+      if (isCodexSubagentMeta(payload)) {
+        isSubagentRollout = true;
+      }
       const metaId = asNonEmptyString(payload.id);
       if (metaId) {
         rawSessionId = metaId;
@@ -330,7 +354,7 @@ function extractCodexSessionCore(
       messages.push({
         id: `${rawSessionId}-trailing-tools`,
         role: "assistant",
-        content: `[调用工具: ${pendingToolCalls.map((t) => t.name).join(", ")}]`,
+        content: "",
         timestamp: fallbackUpdatedAt,
         ...(thinkingSummary ? { thinkingSummary } : {}),
         ...(includeDetails ? { toolCalls: pendingToolCalls } : {}),
@@ -344,7 +368,8 @@ function extractCodexSessionCore(
     explicitTitle,
     workspacePath: workspacePath || "/unknown-workspace",
     sourcePath: filePath,
-    messages,
+    messages: isSubagentRollout ? [] : messages,
+    ...(isSubagentRollout ? { estimatedMessageCount: 0 } : {}),
     fallbackCreatedAt,
     fallbackUpdatedAt,
     gitBranch,

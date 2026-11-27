@@ -19,6 +19,7 @@ import {
 } from "@cyfsh/protocol";
 import {
   createCYFGateway,
+  GATEWAY_VERSION,
   sha256Hex,
   type SessionDiscoveryPort,
   type CYFGatewayInstance,
@@ -224,7 +225,7 @@ describe("@cyfsh/gateway — Zero-Trust Share Lifecycle & Security Guarantees", 
 
     const healthRes = await gw.app.request("/api/health");
     expect(healthRes.status).toBe(200);
-    expect(await healthRes.json()).toEqual({ ok: true, version: "0.1.0" });
+    expect(await healthRes.json()).toEqual({ ok: true, version: GATEWAY_VERSION });
 
     const enginesRes = await gw.app.request("/api/owner/engines");
     const enginesBody = (await enginesRes.json()) as {

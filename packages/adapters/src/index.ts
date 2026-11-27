@@ -1,4 +1,4 @@
-export const ADAPTERS_VERSION = "0.2.0";
+export const ADAPTERS_VERSION = "0.3.0";
 
 export type {
   AcpPermissionCheckInput,
@@ -11,6 +11,7 @@ export type {
   HttpEndpointDescriptor,
   JsonRpcRequestFrame,
   PendingGreyZoneEscalation,
+  ResolvedSpawnTarget,
   RuntimeInjectedContext,
   RuntimeTurnRequest,
   RuntimeTurnResult,
@@ -43,6 +44,7 @@ export {
   createRuntimeAdapterRegistry,
   DshAdapter,
   OpenCodeAdapter,
+  resolveCliSpawnTarget,
   RuntimeAdapterRegistry,
   type RuntimeAdapterOptions,
 } from "./adapters.js";

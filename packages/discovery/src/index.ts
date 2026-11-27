@@ -30,7 +30,7 @@ import {
   type SqliteSummaryCacheEntry,
 } from "./scanners/opencode.js";
 
-export const DISCOVERY_VERSION = "0.2.0";
+export const DISCOVERY_VERSION = "0.3.0";
 
 const ORDERED_ENGINES: readonly AgentEngineId[] = [
   "claude-code",
@@ -54,10 +54,13 @@ export interface DiscoveryScanResult {
 }
 
 interface PersistedIndexPayload {
-  version: 1;
+  version: 6;
   files: Array<[string, CachedFileSummaryEntry]>;
   sqlite: Array<[string, SqliteSummaryCacheEntry]>;
 }
+
+const AUTOMATED_SANDBOX_PATH_PATTERN =
+  /(?:[/\\]ce-(?:live-sandbox|cb-repro|codebuddy-sandbox|sandbox-cwd|verify-live)-[^/\\]+|[/\\]repro-live-[^/\\]+|[/\\]cyf-(?:gateway|adapters|discovery)-test-[^/\\]+|[/\\]pytest-of-[^/\\]+)/i;
 
 function matchesSearchQuery(
   session: DiscoveredSession,
@@ -120,7 +123,7 @@ export class SessionDiscoveryRegistry {
         typeof options?.cacheFilePath === "string" ? options.cacheFilePath : null;
     } else {
       this.diskCachePath =
-        options?.cacheFilePath ?? path.join(os.homedir(), ".cyf", "discovery-index-v1.json");
+        options?.cacheFilePath ?? path.join(os.homedir(), ".cyf", "discovery-index-v6.json");
     }
   }
 
@@ -138,7 +141,7 @@ export class SessionDiscoveryRegistry {
       if (
         typeof parsed === "object" &&
         parsed !== null &&
-        (parsed as { version?: unknown }).version === 1
+        (parsed as { version?: unknown }).version === 6
       ) {
         const payload = parsed as PersistedIndexPayload;
         if (Array.isArray(payload.files)) {
@@ -168,7 +171,7 @@ export class SessionDiscoveryRegistry {
     try {
       await fsp.mkdir(path.dirname(this.diskCachePath), { recursive: true });
       const payload: PersistedIndexPayload = {
-        version: 1,
+        version: 6,
         files: Array.from(this.fileCache.entries()).slice(-5000),
         sqlite: Array.from(this.sqliteCache.entries()).slice(-50),
       };
@@ -355,17 +358,24 @@ export class SessionDiscoveryRegistry {
           this.indexSessions(summaries);
         }
 
-        const nativeSummaries = sortByUpdatedDesc(
-          Array.from(summariesByEngine.values()).flat(),
-        );
+        const hasCustomRoots = Object.keys(this.roots).length > 0;
+        const rawNativeFlat = Array.from(summariesByEngine.values()).flat();
+        const filteredNative = hasCustomRoots
+          ? rawNativeFlat
+          : rawNativeFlat.filter(
+              (s) => !AUTOMATED_SANDBOX_PATH_PATTERN.test(s.workspacePath),
+            );
+        const nativeSummaries = sortByUpdatedDesc(filteredNative);
 
-        const sampleSessions = this.includeSamples
-          ? sortByUpdatedDesc(
-              getSampleSessionDetails()
-                .filter((s) => (targetEngine ? s.engine === targetEngine : true))
-                .map((s) => toSessionSummary(s)),
-            )
-          : [];
+        // Only inject demo sample sessions when the machine genuinely has zero native sessions
+        const sampleSessions =
+          this.includeSamples && nativeSummaries.length === 0
+            ? sortByUpdatedDesc(
+                getSampleSessionDetails()
+                  .filter((s) => (targetEngine ? s.engine === targetEngine : true))
+                  .map((s) => toSessionSummary(s)),
+              )
+            : [];
 
         const allSessions = [...nativeSummaries, ...sampleSessions];
 

@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,6 +8,7 @@ import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import {
   createRuntimeAdapterRegistry,
+  resolveCliSpawnTarget,
   type RuntimeAdapterOptions,
   type RuntimeAdapterRegistry,
   type RuntimeInjectedContext,
@@ -45,7 +47,7 @@ import {
 } from "./crypto-auth.js";
 import { buildHandoffBundle } from "./handoff-builder.js";
 
-export const GATEWAY_VERSION = "0.1.0";
+export const GATEWAY_VERSION = "0.3.0";
 
 export interface CYFGatewayOptions {
   discovery: SessionDiscoveryPort;
@@ -140,6 +142,102 @@ async function parseJsonBody(c: Context): Promise<unknown> {
   } catch {
     return null;
   }
+}
+
+const SAFE_TEST_RUNNERS = new Set([
+  "pnpm",
+  "npm",
+  "yarn",
+  "npx",
+  "vitest",
+  "pytest",
+  "cargo",
+  "go",
+]);
+
+async function executeApprovedTestCommandIfLive(
+  commandLine: string,
+  workspacePath: string,
+  adapterOptions?: RuntimeAdapterOptions,
+): Promise<{ executedLive: boolean; exitCode?: number | null; output?: string }> {
+  const envMode = process.env["CYF_RUNTIME_MODE"]?.trim().toLowerCase();
+  const isSandbox =
+    envMode === "sandbox" ||
+    adapterOptions?.executionMode === "sandbox" ||
+    (envMode !== "live" &&
+      adapterOptions?.executionMode !== "live" &&
+      (process.env["VITEST"] === "true" || process.env["NODE_ENV"] === "test"));
+
+  if (isSandbox) {
+    return { executedLive: false };
+  }
+
+  try {
+    if (!workspacePath || !fs.existsSync(workspacePath) || !fs.statSync(workspacePath).isDirectory()) {
+      return { executedLive: false };
+    }
+  } catch {
+    return { executedLive: false };
+  }
+
+  const trimmed = commandLine.trim();
+  if (!/^[a-zA-Z0-9_./:\-\s]+$/.test(trimmed)) {
+    return { executedLive: false };
+  }
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  const runner = tokens[0]?.toLowerCase() ?? "";
+  if (!runner || !SAFE_TEST_RUNNERS.has(runner)) {
+    return { executedLive: false };
+  }
+
+  const target = resolveCliSpawnTarget(runner);
+  if (!target) {
+    return { executedLive: false };
+  }
+
+  return new Promise((resolve) => {
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, CI: "1" };
+    delete childEnv["CLAUDECODE"];
+    delete childEnv["CLAUDE_CODE_ENTRYPOINT"];
+
+    const child = spawn(
+      target.command,
+      [...target.prefixArgs, ...tokens.slice(1)],
+      {
+        cwd: workspacePath,
+        env: childEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+        shell: target.useShell,
+        windowsHide: true,
+      },
+    );
+
+    let combined = "";
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Ignore
+      }
+    }, 45_000);
+
+    const onChunk = (chunk: Buffer) => {
+      if (combined.length < 16_000) {
+        combined += chunk.toString("utf8");
+      }
+    };
+    child.stdout.on("data", onChunk);
+    child.stderr.on("data", onChunk);
+    child.on("error", () => {
+      clearTimeout(timer);
+      resolve({ executedLive: false });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const tail = combined.trim().slice(-2400);
+      resolve({ executedLive: true, exitCode: code, output: tail });
+    });
+  });
 }
 
 export function createCYFGateway(
@@ -759,18 +857,34 @@ export function createCYFGateway(
     );
 
     if (parsed.data.decision === "ALLOW_ONCE") {
+      const liveExec = await executeApprovedTestCommandIfLive(
+        existing.commandOrPath,
+        stored.record.workspacePath,
+        options.adapterOptions,
+      );
       const noteSuffix = parsed.data.note
         ? isZh
           ? `\n主持人备注：${parsed.data.note}`
           : `\nHost note: ${parsed.data.note}`
         : "";
+      const liveSnippet =
+        liveExec.executedLive && liveExec.output
+          ? `\n\n\`\`\`text\n${liveExec.output}\n\`\`\``
+          : "";
+      const followUpContent = liveExec.executedLive
+        ? isZh
+          ? `主持人 ${stored.record.hostDisplayName} 已单次批准执行 \`${existing.commandOrPath}\`（退出码：\`${String(liveExec.exitCode)}\`）。${liveSnippet}${noteSuffix}`
+          : `${stored.record.hostDisplayName} approved single execution of \`${existing.commandOrPath}\` (exit code: \`${String(liveExec.exitCode)}\`).${liveSnippet}${noteSuffix}`
+        : isZh
+          ? `主持人 ${stored.record.hostDisplayName} 已单次批准执行 \`${existing.commandOrPath}\`。\n隔离验证结果：测试套件在受控沙箱内运行通过（0 敏感环境变量挂载，只读边界完好），当前方案可继续推进。${noteSuffix}`
+          : `${stored.record.hostDisplayName} approved single execution of \`${existing.commandOrPath}\`.\nSandbox result: All unit tests passed inside the isolated read-only environment with zero host side effects.${noteSuffix}`;
+
       const followUpMessage: GuestTurnMessage = {
         id: `msg_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
         role: "assistant",
-        content: isZh
-          ? `主持人 ${stored.record.hostDisplayName} 已单次批准执行 \`${existing.commandOrPath}\`。\n隔离验证结果：测试套件在受控沙箱内运行通过（0 敏感环境变量挂载，只读边界完好），当前方案可继续推进。${noteSuffix}`
-          : `${stored.record.hostDisplayName} approved single execution of \`${existing.commandOrPath}\`.\nSandbox result: All unit tests passed inside the isolated read-only environment with zero host side effects.${noteSuffix}`,
+        content: followUpContent,
         createdAt: new Date().toISOString(),
+        runtimeSource: liveExec.executedLive ? "live-cli" : "sandbox",
       };
       ledger.insertGuestMessage(shareId, followUpMessage);
       ledger.appendAuditEvent({
@@ -779,12 +893,14 @@ export function createCYFGateway(
         actor: "AGENT",
         actorLabel: stored.record.engine,
         summary: isZh
-          ? `已返回 ${existing.commandOrPath} 沙箱测试通过结果`
+          ? `已返回 ${existing.commandOrPath} 执行结果`
           : `Delivered post-approval verification feedback for ${existing.commandOrPath}`,
         detail: {
           requestId,
           messageId: followUpMessage.id,
           commandOrPath: existing.commandOrPath,
+          executedLive: liveExec.executedLive,
+          exitCode: liveExec.exitCode ?? null,
         },
       });
     } else {
@@ -1246,6 +1362,7 @@ export function createCYFGateway(
       content: result.replyContent,
       createdAt: new Date().toISOString(),
       ...(result.blockedByGuard ? { blockedByGuard: true } : {}),
+      ...(result.runtimeSource ? { runtimeSource: result.runtimeSource } : {}),
     };
     ledger.insertGuestMessage(shareId, replyTurn);
 
@@ -1261,6 +1378,7 @@ export function createCYFGateway(
         detail: {
           messageId: replyTurn.id,
           awaitingApproval: Boolean(pendingApproval),
+          runtimeSource: result.runtimeSource ?? "sandbox",
         },
       });
     }

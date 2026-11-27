@@ -37,6 +37,24 @@ export function resolveCodeBuddyStorageRoot(customRoot?: string): string {
   return path.join(os.homedir(), ".codebuddy", "projects");
 }
 
+function extractReasoningRecordText(rec: JsonRecord): string {
+  const parts: string[] = [];
+  for (const key of ["rawContent", "summary", "content"] as const) {
+    const arr = rec[key];
+    if (Array.isArray(arr)) {
+      for (const item of arr) {
+        if (!isJsonRecord(item)) continue;
+        const t = asNonEmptyString(item.text) ?? asNonEmptyString(item.thinking);
+        if (t) parts.push(t);
+      }
+      if (parts.length > 0) {
+        return parts.join("\n").trim();
+      }
+    }
+  }
+  return asNonEmptyString(rec.text) ?? "";
+}
+
 function extractCodeBuddyContent(
   rawContent: unknown,
   container: JsonRecord,
@@ -72,12 +90,25 @@ function extractCodeBuddyContent(
         continue;
       }
       const bType = asNonEmptyString(block.type);
-      if (bType === "text" || !bType) {
+      if (
+        bType === "text" ||
+        bType === "input_text" ||
+        bType === "output_text" ||
+        !bType
+      ) {
         const txt = asNonEmptyString(block.text) ?? asNonEmptyString(block.content);
         if (txt) {
+          // Skip CodeBuddy auto-injected <system-reminder data-role="memory"> blocks
+          if (txt.trimStart().startsWith("<system-reminder") && txt.trimEnd().endsWith("</system-reminder>")) {
+            continue;
+          }
           textParts.push(txt);
         }
-      } else if (bType === "thinking" || bType === "reasoning") {
+      } else if (
+        bType === "thinking" ||
+        bType === "reasoning" ||
+        bType === "reasoning_text"
+      ) {
         if (includeDetails) {
           const th = asNonEmptyString(block.thinking) ?? asNonEmptyString(block.text);
           if (th) {
@@ -158,6 +189,10 @@ function extractCodeBuddySessionCore(
       continue;
     }
 
+    if (rec.isSidechain === true) {
+      continue;
+    }
+
     const sId =
       asNonEmptyString(rec.sessionId) ??
       asNonEmptyString(rec.session_id);
@@ -183,6 +218,19 @@ function extractCodeBuddySessionCore(
     }
 
     const recType = asNonEmptyString(rec.type);
+    if (
+      recType === "custom-title" ||
+      recType === "session-title" ||
+      recType === "ai-title"
+    ) {
+      explicitTitle =
+        asNonEmptyString(rec.customTitle) ??
+        asNonEmptyString(rec.aiTitle) ??
+        asNonEmptyString(rec.title) ??
+        explicitTitle;
+      continue;
+    }
+
     if (recType === "summary" || recType === "session_meta" || recType === "meta") {
       explicitTitle =
         asNonEmptyString(rec.summary) ??
@@ -195,6 +243,46 @@ function extractCodeBuddySessionCore(
       const metaModel = asNonEmptyString(rec.model);
       if (metaModel) {
         model = metaModel;
+      }
+      continue;
+    }
+
+    const provData = isJsonRecord(rec.providerData) ? rec.providerData : undefined;
+    const provModel = provData ? asNonEmptyString(provData.model) : undefined;
+    if (provModel) {
+      model = provModel;
+    }
+
+    if (recType === "reasoning") {
+      if (includeDetails) {
+        const rText = extractReasoningRecordText(rec);
+        const thinkingSummary = summarizeThinking(rText);
+        if (thinkingSummary) {
+          const timestamp = parseTimestampToIso(rec.timestamp, fallbackUpdatedAt);
+          messages.push({
+            id: asNonEmptyString(rec.id) ?? `${rawSessionId}-cb-rsn-${idx + 1}`,
+            role: "assistant",
+            content: "",
+            timestamp,
+            thinkingSummary,
+          });
+        }
+      }
+      continue;
+    }
+
+    if (recType === "function_call" || recType === "tool_use") {
+      if (includeDetails) {
+        const fnName = asNonEmptyString(rec.name) ?? "tool";
+        const tc = summarizeToolCall(fnName, rec.arguments ?? rec.input);
+        const timestamp = parseTimestampToIso(rec.timestamp, fallbackUpdatedAt);
+        messages.push({
+          id: asNonEmptyString(rec.id) ?? `${rawSessionId}-cb-fn-${idx + 1}`,
+          role: "assistant",
+          content: "",
+          timestamp,
+          toolCalls: [tc],
+        });
       }
       continue;
     }
@@ -224,11 +312,8 @@ function extractCodeBuddySessionCore(
       continue;
     }
 
-    let finalContent = text;
-    if (!finalContent && toolCalls.length > 0 && role === "assistant") {
-      finalContent = `[调用工具: ${toolCalls.map((t) => t.name).join(", ")}]`;
-    }
-    if (!finalContent) {
+    const finalContent = text;
+    if (!finalContent && !thinking && toolCalls.length === 0) {
       continue;
     }
 
@@ -296,13 +381,27 @@ export async function prepareCodeBuddyScan(
   cache: FileSummaryCache,
 ): Promise<EnginePreparedScan> {
   const storageRoot = resolveCodeBuddyStorageRoot(customRoot);
-  const nestedProjectsDir = path.join(storageRoot, "projects");
-  const effectiveDir = (await isDirectory(nestedProjectsDir))
-    ? nestedProjectsDir
-    : storageRoot;
-  const storageDetected = await isDirectory(effectiveDir);
+  const candidateDirs: string[] = [];
 
-  if (!storageDetected) {
+  if (customRoot && customRoot.trim().length > 0) {
+    const nestedProjectsDir = path.join(storageRoot, "projects");
+    const effectiveDir = (await isDirectory(nestedProjectsDir))
+      ? nestedProjectsDir
+      : storageRoot;
+    if (await isDirectory(effectiveDir)) {
+      candidateDirs.push(effectiveDir);
+    }
+  } else {
+    // CodeBuddy CLI & WorkBuddy Desktop share the exact same kernel & transcript format
+    const workbuddyRoot = path.join(os.homedir(), ".workbuddy", "projects");
+    for (const dir of [storageRoot, workbuddyRoot]) {
+      if (await isDirectory(dir)) {
+        candidateDirs.push(dir);
+      }
+    }
+  }
+
+  if (candidateDirs.length === 0) {
     return {
       engine: "codebuddy",
       storageRoot,
@@ -312,22 +411,22 @@ export async function prepareCodeBuddyScan(
     };
   }
 
-  const jsonlFiles = await walkFiles(
-    effectiveDir,
-    (_full, name) => name.endsWith(".jsonl"),
-    4,
-  );
+  const allJsonlFiles: string[] = [];
+  for (const dir of candidateDirs) {
+    const found = await walkFiles(dir, (_full, name) => name.endsWith(".jsonl"), 4);
+    allJsonlFiles.push(...found);
+  }
 
   return {
     engine: "codebuddy",
     storageRoot,
     storageDetected: true,
-    totalItems: jsonlFiles.length,
+    totalItems: allJsonlFiles.length,
     runScan: async (onItemDone) => {
-      const summaries: DiscoveredSession[] = [];
+      const byId = new Map<string, DiscoveredSession>();
       let cacheHits = 0;
 
-      await runWithConcurrency(jsonlFiles, 16, async (filePath) => {
+      await runWithConcurrency(allJsonlFiles, 16, async (filePath) => {
         const { summary, fromCache } = await sampleJsonlFileSummary({
           filePath,
           cache,
@@ -340,14 +439,17 @@ export async function prepareCodeBuddyScan(
           cacheHits += 1;
         }
         if (summary) {
-          summaries.push(summary);
+          const existing = byId.get(summary.id);
+          if (!existing || Date.parse(summary.updatedAt) > Date.parse(existing.updatedAt)) {
+            byId.set(summary.id, summary);
+          }
           onItemDone(1);
         } else {
           onItemDone(0);
         }
       });
 
-      return { summaries, cacheHits };
+      return { summaries: Array.from(byId.values()), cacheHits };
     },
   };
 }

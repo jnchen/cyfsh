@@ -3,6 +3,7 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import type {
   AgentEngineId,
+  CanonicalMessageBlock,
   DiscoveredMessage,
   DiscoveredSession,
   DiscoveredSessionDetail,
@@ -432,7 +433,237 @@ export function summarizeThinking(rawThinking: string): string | undefined {
   if (!cleaned) {
     return undefined;
   }
-  return cleaned.length > 260 ? `${cleaned.slice(0, 259).trimEnd()}…` : cleaned;
+  return cleaned.length > 480 ? `${cleaned.slice(0, 479).trimEnd()}…` : cleaned;
+}
+
+const SYNTHETIC_USER_PREFIXES: readonly RegExp[] = [
+  /^\[CE_BTW_SIDE_QUERY\]/i,
+  /^\[Request interrupted/i,
+  /^<command-name>/i,
+  /^<command-message>/i,
+  /^<local-command-/i,
+  /^#\s*AGENTS\.md instructions\b/i,
+  /^<INSTRUCTIONS>/i,
+  /^<permissions instructions>/i,
+  /^<environment_context>/i,
+  /^<collaboration_mode>/i,
+  /^<user_instructions>/i,
+  /^<subagent_notification>/i,
+  /^<agent-teams-message>/i,
+  /^#\s*Environment\s*\r?\nYou have been invoked/i,
+];
+
+const PLACEHOLDER_TITLE_PATTERN =
+  /^(?:New session\s*-\s*\d{4}-\d{2}-\d{2}|#\s*AGENTS\.md instructions|\[CE_BTW_SIDE_QUERY\]|\[调用工具:|<command-name>|<environment_context>|<permissions instructions>)/i;
+
+export function isPlaceholderSessionTitle(title: string | undefined): boolean {
+  if (!title) return true;
+  const trimmed = title.trim();
+  if (!trimmed) return true;
+  return PLACEHOLDER_TITLE_PATTERN.test(trimmed);
+}
+
+function unwrapKanbanMessage(raw: string): string {
+  const match = /^<ce-kanban-message>\s*([\s\S]*?)<\/ce-kanban-message>/i.exec(raw.trim());
+  if (!match || !match[1]) return raw;
+  const inner = match[1];
+  const titleLine = /^Title:\s*(.+)$/m.exec(inner)?.[1]?.trim();
+  const contentIdx = inner.indexOf("Content:");
+  const contentBody =
+    contentIdx >= 0 ? inner.slice(contentIdx + "Content:".length).trim() : "";
+  if (titleLine && contentBody) {
+    return `${titleLine}\n\n${contentBody}`;
+  }
+  return titleLine ?? (contentBody || inner.trim());
+}
+
+/**
+ * Cleans injected CLI system wrappers from user prompts and returns `null` when a record
+ * is purely an internal CLI meta/system injection (e.g. AGENTS.md, environment_context, /btw).
+ */
+export function sanitizeAndFilterUserPrompt(rawText: string): string | null {
+  let text = rawText.trim();
+  if (!text) {
+    return null;
+  }
+
+  for (const rx of SYNTHETIC_USER_PREFIXES) {
+    if (rx.test(text)) {
+      return null;
+    }
+  }
+
+  // 1. Strip injected XML system envelopes FIRST (before unwrapping <USER_REQUEST> / <user_query>,
+  //    because system reminders can contain literal documentation mentioning `<user_query>`)
+  text = text
+    .replace(/<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi, "")
+    .replace(/<system-reminder\b[^>]*>[\s\S]*$/gi, "")
+    .replace(/<environment_context\b[^>]*>[\s\S]*?<\/environment_context>/gi, "")
+    .replace(/<permissions instructions>[\s\S]*?<\/permissions instructions>/gi, "")
+    .replace(/<collaboration_mode\b[^>]*>[\s\S]*?<\/collaboration_mode>/gi, "")
+    .replace(/<user_instructions\b[^>]*>[\s\S]*?<\/user_instructions>/gi, "")
+    .replace(/<INSTRUCTIONS\b[^>]*>[\s\S]*?<\/INSTRUCTIONS>/gi, "")
+    .replace(/<ADDITIONAL_METADATA\b[^>]*>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "")
+    .replace(/<subagent_notification\b[^>]*>[\s\S]*?<\/subagent_notification>/gi, "")
+    .replace(/^#\s*AGENTS\.md instructions for [^\r\n]+[\r\n]*/gim, "")
+    .trim();
+
+  // 2. Unwrap <USER_REQUEST>, <user_query>, and <ce-kanban-message>
+  const userReqMatch =
+    /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(text) ??
+    /<user_query>\s*([\s\S]*?)\s*<\/user_query>/i.exec(text);
+  if (userReqMatch?.[1]) {
+    text = userReqMatch[1].trim();
+  }
+  if (text.startsWith("<ce-kanban-message>")) {
+    text = unwrapKanbanMessage(text).trim();
+  }
+  text = text.replace(/^<user_query>\s*/i, "").replace(/\s*<\/user_query>$/i, "").trim();
+
+  for (const rx of SYNTHETIC_USER_PREFIXES) {
+    if (rx.test(text)) {
+      return null;
+    }
+  }
+
+  text = text.replace(/\n{3,}/g, "\n\n").trim();
+  return text.length > 0 ? text : null;
+}
+
+export function sanitizeAssistantMarkdown(rawText: string): string {
+  const cleaned = rawText
+    .replace(/^\[调用工具:[^\]]*\]$/gm, "")
+    .replace(/<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return cleaned;
+}
+
+function buildCanonicalBlocks(
+  content: string,
+  thinkingSummary: string | undefined,
+  toolCalls: readonly DiscoveredToolCallSummary[] | undefined,
+): CanonicalMessageBlock[] {
+  const blocks: CanonicalMessageBlock[] = [];
+  if (thinkingSummary) {
+    blocks.push({ type: "thinking", summary: thinkingSummary });
+  }
+  if (toolCalls && toolCalls.length > 0) {
+    for (const tc of toolCalls) {
+      blocks.push({
+        type: "tool_use",
+        name: tc.name,
+        summary: tc.summary,
+        ...(tc.isSensitive ? { isSensitive: true } : {}),
+      });
+    }
+  }
+  if (content.trim().length > 0) {
+    blocks.push({ type: "markdown", text: content });
+  }
+  return blocks;
+}
+
+/**
+ * Enforces the CYF Canonical Turn Protocol across all 5 engines:
+ * 1. Drops internal `system` environment dumps and synthetic CLI meta records;
+ * 2. Deduplicates consecutive identical user frames (e.g. Codex response_item + event_msg);
+ * 3. Coalesces multi-step consecutive `assistant` tool/thinking/text records into a single
+ *    unified Assistant Turn so 50 tool calls never explode into 50 `[调用工具: ...]` bubbles.
+ */
+export function coalesceCanonicalMessages(
+  rawMessages: readonly DiscoveredMessage[],
+  includeBlocks = true,
+): DiscoveredMessage[] {
+  const normalized: DiscoveredMessage[] = [];
+
+  for (const msg of rawMessages) {
+    if (msg.role === "system") {
+      continue;
+    }
+
+    if (msg.role === "user") {
+      const cleanUser = sanitizeAndFilterUserPrompt(msg.content);
+      if (!cleanUser) {
+        continue;
+      }
+      const prev = normalized[normalized.length - 1];
+      if (prev && prev.role === "user" && prev.content === cleanUser) {
+        continue;
+      }
+      normalized.push({
+        id: msg.id,
+        role: "user",
+        content: cleanUser,
+        timestamp: msg.timestamp,
+        ...(includeBlocks
+          ? { blocks: [{ type: "markdown", text: cleanUser }] }
+          : {}),
+      });
+      continue;
+    }
+
+    // Assistant step
+    const cleanText = sanitizeAssistantMarkdown(msg.content);
+    const stepTools = msg.toolCalls ?? [];
+    const stepThinking = msg.thinkingSummary?.trim() || undefined;
+
+    if (!cleanText && !stepThinking && stepTools.length === 0) {
+      continue;
+    }
+
+    const prev = normalized[normalized.length - 1];
+    if (prev && prev.role === "assistant") {
+      // Merge consecutive assistant steps of the same turn
+      if (cleanText) {
+        if (!prev.content) {
+          prev.content = cleanText;
+        } else if (prev.content !== cleanText && !prev.content.endsWith(cleanText)) {
+          prev.content = `${prev.content}\n\n${cleanText}`;
+        }
+      }
+      if (stepThinking) {
+        if (!prev.thinkingSummary) {
+          prev.thinkingSummary = stepThinking;
+        } else if (!prev.thinkingSummary.includes(stepThinking)) {
+          prev.thinkingSummary = summarizeThinking(
+            `${prev.thinkingSummary} ${stepThinking}`,
+          );
+        }
+      }
+      if (stepTools.length > 0) {
+        prev.toolCalls = [...(prev.toolCalls ?? []), ...stepTools];
+      }
+      prev.timestamp = msg.timestamp || prev.timestamp;
+      if (includeBlocks) {
+        prev.blocks = buildCanonicalBlocks(
+          prev.content,
+          prev.thinkingSummary,
+          prev.toolCalls,
+        );
+      }
+      continue;
+    }
+
+    const mergedMsg: DiscoveredMessage = {
+      id: msg.id,
+      role: "assistant",
+      content: cleanText,
+      timestamp: msg.timestamp,
+      ...(stepThinking ? { thinkingSummary: stepThinking } : {}),
+      ...(stepTools.length > 0 ? { toolCalls: [...stepTools] } : {}),
+    };
+    if (includeBlocks) {
+      mergedMsg.blocks = buildCanonicalBlocks(
+        mergedMsg.content,
+        mergedMsg.thinkingSummary,
+        mergedMsg.toolCalls,
+      );
+    }
+    normalized.push(mergedMsg);
+  }
+
+  return normalized;
 }
 
 export function deriveSessionTitle(
@@ -441,17 +672,22 @@ export function deriveSessionTitle(
   workspaceName: string,
   rawSessionId: string,
 ): string {
-  if (explicitTitle && explicitTitle.trim().length > 0) {
-    const cleanExplicit = redactSecrets(explicitTitle).replace(/\s+/g, " ").trim();
-    return cleanExplicit.length > 96
-      ? `${cleanExplicit.slice(0, 95).trimEnd()}…`
-      : cleanExplicit;
+  if (explicitTitle && !isPlaceholderSessionTitle(explicitTitle)) {
+    const cleanedPrompt = sanitizeAndFilterUserPrompt(explicitTitle) ?? explicitTitle.trim();
+    if (!isPlaceholderSessionTitle(cleanedPrompt)) {
+      const cleanExplicit = redactSecrets(cleanedPrompt).replace(/\s+/g, " ").trim();
+      if (cleanExplicit.length > 0) {
+        return cleanExplicit.length > 96
+          ? `${cleanExplicit.slice(0, 95).trimEnd()}…`
+          : cleanExplicit;
+      }
+    }
   }
 
   const firstUser = messages.find(
     (m) => m.role === "user" && m.content.trim().length > 0,
   );
-  const candidate = firstUser ?? messages[0];
+  const candidate = firstUser ?? messages.find((m) => m.content.trim().length > 0);
   if (candidate) {
     const clean = redactSecrets(candidate.content).replace(/\s+/g, " ").trim();
     if (clean.length > 0) {
@@ -474,20 +710,40 @@ export function finalizeSessionSummary(params: {
   gitBranch?: string | undefined;
   model?: string | undefined;
 }): DiscoveredSession | null {
-  const msgCount = params.estimatedMessageCount ?? params.messages.length;
-  if (msgCount === 0 && params.messages.length === 0) {
+  const canonicalMessages = coalesceCanonicalMessages(params.messages, false);
+  const hasExplicitValidTitle =
+    Boolean(params.explicitTitle) && !isPlaceholderSessionTitle(params.explicitTitle);
+
+  // If messages were parsed, require at least 1 real user turn (or explicit non-placeholder title)
+  if (
+    params.messages.length > 0 &&
+    canonicalMessages.length === 0 &&
+    !hasExplicitValidTitle
+  ) {
+    return null;
+  }
+  if (
+    canonicalMessages.length > 0 &&
+    !canonicalMessages.some((m) => m.role === "user") &&
+    !hasExplicitValidTitle
+  ) {
+    return null;
+  }
+
+  const msgCount = params.estimatedMessageCount ?? canonicalMessages.length;
+  if (msgCount === 0 && canonicalMessages.length === 0) {
     return null;
   }
   const normalizedWorkspace =
     params.workspacePath.trim().length > 0 ? params.workspacePath.trim() : "/unknown-workspace";
   const workspaceName = extractWorkspaceName(normalizedWorkspace);
-  const firstMsg = params.messages[0];
-  const lastMsg = params.messages[params.messages.length - 1];
+  const firstMsg = canonicalMessages[0];
+  const lastMsg = canonicalMessages[canonicalMessages.length - 1];
   const createdAt = firstMsg?.timestamp ?? params.fallbackCreatedAt;
   const updatedAt = lastMsg?.timestamp ?? params.fallbackUpdatedAt;
   const title = deriveSessionTitle(
     params.explicitTitle,
-    params.messages,
+    canonicalMessages,
     workspaceName,
     params.rawSessionId,
   );
@@ -500,7 +756,7 @@ export function finalizeSessionSummary(params: {
     workspacePath: normalizedWorkspace,
     workspaceName,
     sourcePath: params.sourcePath,
-    messageCount: Math.max(msgCount, params.messages.length),
+    messageCount: Math.max(msgCount, canonicalMessages.length),
     createdAt,
     updatedAt,
     ...(params.gitBranch ? { gitBranch: params.gitBranch } : {}),
@@ -520,14 +776,19 @@ export function finalizeDiscoveredSession(params: {
   gitBranch?: string | undefined;
   model?: string | undefined;
 }): DiscoveredSessionDetail | null {
-  const summary = finalizeSessionSummary(params);
+  const canonicalMessages = coalesceCanonicalMessages(params.messages, true);
+  const summary = finalizeSessionSummary({
+    ...params,
+    messages: canonicalMessages,
+  });
   if (!summary) {
     return null;
   }
   return {
     ...summary,
-    messages: params.messages,
-    suggestedCapsule: buildSanitizedCapsule(params.messages, summary.workspaceName),
+    messageCount: canonicalMessages.length,
+    messages: canonicalMessages,
+    suggestedCapsule: buildSanitizedCapsule(canonicalMessages, summary.workspaceName),
   };
 }
 
