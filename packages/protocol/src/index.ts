@@ -79,7 +79,7 @@ export interface EngineHealthStatus {
  * Every engine adapter normalizes heterogeneous disk storage (Claude JSONL, Codex Rollout,
  * OpenCode SQLite, Dsh Cordis/Zstd, CodeBuddy JSONL) into this unified turn schema.
  */
-export const CYF_PROTOCOL_VERSION = "0.3.4";
+export const CYF_PROTOCOL_VERSION = "0.3.5";
 
 export interface DiscoveredToolCallSummary {
   name: string;
