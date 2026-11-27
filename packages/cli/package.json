@@ -1,6 +1,6 @@
 {
   "name": "cyfsh",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Chat Yourself — stop playing human middleman with your AI. CLI & embedded Web Studio for sharing ephemeral, zero-trust links into local Coding Agent sessions.",
   "homepage": "https://cyf.sh",
   "repository": {
@@ -46,7 +46,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "dev": "node --import tsx ./src/bin.ts start"
+    "dev": "node --import tsx ./src/bin.ts start --foreground"
   },
   "dependencies": {
     "@cyfsh/discovery": "workspace:*",

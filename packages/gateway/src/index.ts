@@ -38,5 +38,6 @@ export {
   type CYFGatewayInstance,
   type CYFGatewayOptions,
   type CYFServerOptions,
+  type DaemonControlConfig,
   type StartedCYFServer,
 } from "./server.js";

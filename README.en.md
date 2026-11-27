@@ -59,11 +59,15 @@ cyf start
 ### CLI Reference
 
 ```bash
-npx cyfsh                                      # Zero-install launch of CYF Web Studio & Gateway
-cyf start                                      # Start CYF Web Studio & Gateway (default http://127.0.0.1:4780)
-cyf start --host 0.0.0.0 --port 4780           # Bind to LAN interface for colleagues on the same network
+npx cyfsh                                      # Zero-install background launch (releases terminal immediately)
+cyf start                                      # Start CYF Web Studio & Gateway in background (http://127.0.0.1:4780)
+cyf status                                     # Show daemon status, PID, uptime, URL & active shares
+cyf logs -f                                    # View or live-tail background daemon logs (~/.cyf/cyf.log)
+cyf restart                                    # Gracefully restart the background daemon
+cyf stop                                       # Gracefully stop the background daemon
+cyf start --host 0.0.0.0 --port 4780           # Bind background daemon to LAN interface for teammates
+cyf start --foreground                         # Run in foreground mode (for containers or debugging)
 cyf doctor                                     # Inspect local installation & session storage across all 5 engines
-cyf ls                                         # List all auto-discovered local Coding Agent sessions
 cyf ls --engine claude-code --query webhook    # Filter discovered local sessions by engine and keyword
 ```
 

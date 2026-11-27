@@ -8,18 +8,42 @@ import {
   type AgentEngineId,
   type DiscoveryScanProgress,
 } from "@cyfsh/protocol";
+import type { SessionDiscoveryPort } from "@cyfsh/gateway";
 import {
-  startCyfGatewayServer,
-  type SessionDiscoveryPort,
-} from "@cyfsh/gateway";
+  buildDisplayUrl,
+  getDaemonLogFilePath,
+  getDaemonStateFilePath,
+  isPidAlive,
+  probeGatewayHealth,
+  readDaemonState,
+  resolveCyfStateDir,
+  runDaemonWorker,
+  runLogsCommand,
+  runStatusCommand,
+  runStopCommand,
+  startDaemonBackground,
+  stopDaemonIfRunning,
+  type DaemonStateRecord,
+} from "./daemon.js";
 import {
   BuiltinFallbackDiscovery,
   resolveDiscoveryService,
 } from "./discovery-bridge.js";
 
-export const CLI_VERSION = "0.3.0";
+export const CLI_VERSION = "0.3.1";
 
-export { BuiltinFallbackDiscovery, resolveDiscoveryService };
+export {
+  BuiltinFallbackDiscovery,
+  getDaemonLogFilePath,
+  getDaemonStateFilePath,
+  isPidAlive,
+  probeGatewayHealth,
+  readDaemonState,
+  resolveCyfStateDir,
+  resolveDiscoveryService,
+  stopDaemonIfRunning,
+  type DaemonStateRecord,
+};
 
 export interface CliIoStreams {
   stdout: (line: string) => void;
@@ -66,10 +90,14 @@ function printHelp(io: CliIoStreams): void {
   io.stdout(`CYF v${CLI_VERSION} — Chat Yourself: stop playing human middleman with your AI`);
   io.stdout("");
   io.stdout("Usage:");
-  io.stdout("  npx cyfsh [start] [--port 4780] [--host 127.0.0.1] [--db <path>] [--static-dir <dir>]");
-  io.stdout("  cyf start [--port 4780] [--host 127.0.0.1] [--db <path>] [--static-dir <dir>]");
-  io.stdout("  cyf ls [--engine <claude-code|codex|opencode|dsh|codebuddy>] [--query <text>]");
-  io.stdout("  cyf doctor");
+  io.stdout("  npx cyfsh [start] [--port 4780] [--host 127.0.0.1]        Start CYF in background & release terminal");
+  io.stdout("  cyf start [--port 4780] [--host 127.0.0.1] [--foreground] Start background service (or -f for foreground)");
+  io.stdout("  cyf status [--json]                                       Show running status, PID, URL & active shares");
+  io.stdout("  cyf stop                                                  Gracefully stop the background CYF service");
+  io.stdout("  cyf restart [--port 4780] [--host 127.0.0.1]              Restart the background CYF service");
+  io.stdout("  cyf logs [-n 40] [-f|--follow]                            View or tail background daemon logs");
+  io.stdout("  cyf ls [--engine <id>] [--query <text>]                   List discovered local Coding Agent sessions");
+  io.stdout("  cyf doctor                                                Inspect installed Agent CLIs & session storage");
   io.stdout("");
 }
 
@@ -83,6 +111,10 @@ function readFlagValue(args: readonly string[], flag: string): string | undefine
     return prefixed.slice(flag.length + 1);
   }
   return undefined;
+}
+
+function hasBooleanFlag(args: readonly string[], ...flags: string[]): boolean {
+  return args.some((a) => flags.includes(a));
 }
 
 function createTerminalProgressBar(): {
@@ -224,6 +256,56 @@ export async function runListSessionsCommand(
   return 0;
 }
 
+function parseServerLaunchFlags(
+  rest: readonly string[],
+  stateDir: string,
+  fallback?: Partial<{ port: number; hostname: string; dbPath: string; staticWebDir?: string }>,
+): {
+  ok: true;
+  port: number;
+  hostname: string;
+  dbPath: string;
+  staticWebDir?: string;
+} | {
+  ok: false;
+  error: string;
+} {
+  const explicitPort = readFlagValue(rest, "--port");
+  const rawPort =
+    explicitPort ??
+    process.env["CYF_PORT"] ??
+    (fallback?.port !== undefined ? String(fallback.port) : "4780");
+  const port = Number.parseInt(rawPort, 10);
+  if (Number.isNaN(port) || port < 0 || port > 65535) {
+    return { ok: false, error: `Invalid --port value: ${rawPort}` };
+  }
+
+  const hostname =
+    readFlagValue(rest, "--host") ??
+    process.env["CYF_HOST"] ??
+    fallback?.hostname ??
+    "127.0.0.1";
+
+  const dbPath =
+    readFlagValue(rest, "--db") ??
+    process.env["CYF_DB_PATH"] ??
+    fallback?.dbPath ??
+    path.join(stateDir, "cyf-audit.db");
+
+  const staticWebDir =
+    readFlagValue(rest, "--static-dir") ??
+    fallback?.staticWebDir ??
+    detectDefaultStaticWebDir();
+
+  return {
+    ok: true,
+    port,
+    hostname,
+    dbPath,
+    staticWebDir,
+  };
+}
+
 export async function runCli(
   argv: readonly string[],
   customDiscovery?: SessionDiscoveryPort,
@@ -240,8 +322,123 @@ export async function runCli(
     return 0;
   }
 
-  const implicitStart = firstArg === undefined || firstArg.startsWith("--");
+  const implicitStart = firstArg === undefined || firstArg.startsWith("-");
   const command = implicitStart ? "start" : firstArg;
+  const rest = implicitStart ? argv : argv.slice(1);
+  const stateDir = resolveCyfStateDir(readFlagValue(rest, "--state-dir"));
+
+  // Fast daemon lifecycle commands (do not need full session discovery cold-start!)
+  if (command === "status") {
+    const jsonOutput = hasBooleanFlag(rest, "--json");
+    return runStatusCommand(stateDir, jsonOutput, io);
+  }
+
+  if (command === "stop") {
+    return runStopCommand(stateDir, io);
+  }
+
+  if (command === "logs" || command === "log") {
+    const rawLines = readFlagValue(rest, "--lines") ?? readFlagValue(rest, "-n") ?? "40";
+    const lineCount = Math.max(1, Number.parseInt(rawLines, 10) || 40);
+    const follow = hasBooleanFlag(rest, "--follow", "-f");
+    return runLogsCommand(stateDir, lineCount, follow, io);
+  }
+
+  if (command === "restart") {
+    const prevState = readDaemonState(stateDir);
+    await stopDaemonIfRunning(stateDir);
+    const flags = parseServerLaunchFlags(rest, stateDir, prevState ?? undefined);
+    if (!flags.ok) {
+      io.stderr(flags.error);
+      return 1;
+    }
+    return startDaemonBackground(
+      {
+        ...flags,
+        stateDir,
+        version: CLI_VERSION,
+      },
+      io,
+    );
+  }
+
+  if (command === "__daemon_worker__") {
+    const controlToken = readFlagValue(rest, "--control-token") ?? "";
+    if (!controlToken) {
+      io.stderr("Missing --control-token for internal daemon worker.");
+      return 1;
+    }
+    const flags = parseServerLaunchFlags(rest, stateDir);
+    if (!flags.ok) {
+      io.stderr(flags.error);
+      return 1;
+    }
+    const discovery = customDiscovery ?? (await resolveDiscoveryService());
+    return runDaemonWorker(
+      {
+        ...flags,
+        stateDir,
+        version: CLI_VERSION,
+        controlToken,
+        discovery,
+      },
+      io,
+    );
+  }
+
+  if (command === "start") {
+    const foreground = hasBooleanFlag(rest, "--foreground", "-f");
+    const flags = parseServerLaunchFlags(rest, stateDir);
+    if (!flags.ok) {
+      io.stderr(flags.error);
+      return 1;
+    }
+
+    if (!foreground) {
+      return startDaemonBackground(
+        {
+          ...flags,
+          stateDir,
+          version: CLI_VERSION,
+        },
+        io,
+      );
+    }
+
+    const discovery = customDiscovery ?? (await resolveDiscoveryService());
+    try {
+      const { startCyfGatewayServer } = await import("@cyfsh/gateway");
+      const started = await startCyfGatewayServer({
+        discovery,
+        port: flags.port,
+        hostname: flags.hostname,
+        dbPath: flags.dbPath,
+        staticWebDir: flags.staticWebDir,
+      });
+
+      io.stdout(`CYF (Chat Yourself) Zero-Trust Collaboration Gateway v${CLI_VERSION} [foreground]`);
+      io.stdout(`  Web Studio         : ${buildDisplayUrl(started.hostname, started.port)}`);
+      io.stdout(`  SQLite Audit Ledger: ${flags.dbPath}`);
+      if (flags.staticWebDir) {
+        io.stdout(`  Static Web Assets  : ${flags.staticWebDir}`);
+      }
+      io.stdout(`  Press Ctrl+C to stop.`);
+
+      const shutdown = async () => {
+        io.stdout("\nShutting down CYF Gateway...");
+        await started.close();
+        process.exit(0);
+      };
+      process.once("SIGINT", () => void shutdown());
+      process.once("SIGTERM", () => void shutdown());
+      await new Promise<void>(() => undefined);
+      return 0;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      io.stderr(`Failed to start CYF in foreground: ${msg}`);
+      return 1;
+    }
+  }
 
   const discovery = customDiscovery ?? (await resolveDiscoveryService());
 
@@ -250,49 +447,7 @@ export async function runCli(
   }
 
   if (command === "ls" || command === "list") {
-    return runListSessionsCommand(discovery, argv.slice(1), io);
-  }
-
-  if (command === "start") {
-    const rest = implicitStart ? argv : argv.slice(1);
-    const rawPort = readFlagValue(rest, "--port") ?? process.env["CYF_PORT"] ?? "4780";
-    const port = Number.parseInt(rawPort, 10);
-    if (Number.isNaN(port) || port < 0 || port > 65535) {
-      io.stderr(`Invalid --port value: ${rawPort}`);
-      return 1;
-    }
-    const hostname =
-      readFlagValue(rest, "--host") ?? process.env["CYF_HOST"] ?? "127.0.0.1";
-    const dbPath =
-      readFlagValue(rest, "--db") ??
-      process.env["CYF_DB_PATH"] ??
-      path.join(os.homedir(), ".cyf", "cyf-audit.db");
-    const staticWebDir =
-      readFlagValue(rest, "--static-dir") ?? detectDefaultStaticWebDir();
-
-    const started = await startCyfGatewayServer({
-      discovery,
-      port,
-      hostname,
-      dbPath,
-      staticWebDir,
-    });
-
-    io.stdout(`CYF (Chat Yourself) Zero-Trust Collaboration Gateway v${CLI_VERSION}`);
-    io.stdout(`  Owner Studio & API : ${started.url}`);
-    io.stdout(`  SQLite Audit Ledger: ${dbPath}`);
-    if (staticWebDir) {
-      io.stdout(`  Static Web Assets  : ${staticWebDir}`);
-    }
-
-    const shutdown = async () => {
-      io.stdout("\nShutting down CYF Gateway...");
-      await started.close();
-      process.exit(0);
-    };
-    process.once("SIGINT", () => void shutdown());
-    process.once("SIGTERM", () => void shutdown());
-    return 0;
+    return runListSessionsCommand(discovery, rest, io);
   }
 
   io.stderr(`Unknown command "${command}". Run "cyf --help" for usage.`);

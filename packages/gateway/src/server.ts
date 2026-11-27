@@ -47,7 +47,12 @@ import {
 } from "./crypto-auth.js";
 import { buildHandoffBundle } from "./handoff-builder.js";
 
-export const GATEWAY_VERSION = "0.3.0";
+export const GATEWAY_VERSION = "0.3.1";
+
+export interface DaemonControlConfig {
+  token: string;
+  onShutdown: () => void;
+}
 
 export interface CYFGatewayOptions {
   discovery: SessionDiscoveryPort;
@@ -57,6 +62,7 @@ export interface CYFGatewayOptions {
   adapterOptions?: RuntimeAdapterOptions;
   signingKey?: string;
   staticWebDir?: string;
+  daemonControl?: DaemonControlConfig;
 }
 
 export interface CYFGatewayInstance {
@@ -357,10 +363,29 @@ export function createCYFGateway(
     }),
   );
 
-  // 1. Health Check
+  // 1. Health Check & Authenticated Local Daemon Shutdown
   app.get("/api/health", (c) => {
-    return c.json({ ok: true, version: GATEWAY_VERSION });
+    return c.json({ ok: true, version: GATEWAY_VERSION, pid: process.pid });
   });
+
+  if (options.daemonControl) {
+    const expectedTokenHash = sha256Hex(options.daemonControl.token);
+    const triggerShutdown = options.daemonControl.onShutdown;
+
+    app.post("/api/owner/daemon/shutdown", (c) => {
+      const provided =
+        c.req.header("x-cyf-daemon-token") ??
+        c.req.header("X-CYF-Daemon-Token") ??
+        "";
+      if (!provided || !timingSafeEqualHex(sha256Hex(provided), expectedTokenHash)) {
+        return c.json({ error: "Unauthorized daemon control token" }, 401);
+      }
+      setImmediate(() => {
+        triggerShutdown();
+      });
+      return c.json({ ok: true, shuttingDown: true, pid: process.pid });
+    });
+  }
 
   // 2. Owner Discovery Endpoints (with incremental cache & live SSE scan progress)
   app.get("/api/owner/engines", async (c) => {
@@ -1461,7 +1486,8 @@ export async function startCyfGatewayServer(
   const hostname = options.hostname ?? "127.0.0.1";
   const requestedPort = options.port ?? 4780;
 
-  return new Promise<StartedCYFServer>((resolve) => {
+  return new Promise<StartedCYFServer>((resolve, reject) => {
+    let settled = false;
     const server = serve(
       {
         fetch: gateway.app.fetch,
@@ -1469,6 +1495,7 @@ export async function startCyfGatewayServer(
         port: requestedPort,
       },
       (info) => {
+        settled = true;
         resolve({
           ...gateway,
           server,
@@ -1476,6 +1503,10 @@ export async function startCyfGatewayServer(
           hostname,
           url: `http://${hostname}:${info.port}`,
           close: async () => {
+            const closable = server as unknown as {
+              closeAllConnections?: () => void;
+            };
+            closable.closeAllConnections?.();
             await new Promise<void>((done) => {
               server.close(() => done());
             });
@@ -1484,5 +1515,14 @@ export async function startCyfGatewayServer(
         });
       },
     );
+
+    server.once("error", (err) => {
+      if (!settled) {
+        settled = true;
+        void gateway.close().finally(() => {
+          reject(err);
+        });
+      }
+    });
   });
 }

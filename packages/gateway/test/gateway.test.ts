@@ -225,7 +225,7 @@ describe("@cyfsh/gateway — Zero-Trust Share Lifecycle & Security Guarantees", 
 
     const healthRes = await gw.app.request("/api/health");
     expect(healthRes.status).toBe(200);
-    expect(await healthRes.json()).toEqual({ ok: true, version: GATEWAY_VERSION });
+    expect(await healthRes.json()).toMatchObject({ ok: true, version: GATEWAY_VERSION });
 
     const enginesRes = await gw.app.request("/api/owner/engines");
     const enginesBody = (await enginesRes.json()) as {

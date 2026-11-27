@@ -61,12 +61,16 @@ cyf start
 ### 常用命令行速查（CLI Reference）
 
 ```bash
-npx cyfsh                                      # 免安装直接启动 Web 工作台与共享网关
-cyf start                                      # 启动 Web 工作台与共享网关（默认 http://127.0.0.1:4780）
-cyf start --host 0.0.0.0 --port 4780           # 监听局域网网卡，允许同内网同事直接访问
+npx cyfsh                                      # 免安装后台启动 CYF 服务并立即释放终端
+cyf start                                      # 后台启动 Web 工作台与协作网关（默认 http://127.0.0.1:4780）
+cyf status                                     # 查看后台运行状态、PID、运行时长与活跃分享数
+cyf logs -f                                    # 查看或实时追踪后台网关日志（~/.cyf/cyf.log）
+cyf restart                                    # 平滑重启后台服务（保留端口与配置）
+cyf stop                                       # 平滑停止后台服务并安全刷盘退出
+cyf start --host 0.0.0.0 --port 4780           # 后台监听局域网网卡，允许同内网同事直接访问
+cyf start --foreground                         # 前台阻塞模式运行（适用于容器或本地调试）
 cyf doctor                                     # 检测本机五大 Coding Agent 安装与存储目录状态
-cyf ls                                         # 在终端表格列出本机自动发现的所有历史会话
-cyf ls --engine claude-code --query 退款       # 按指定引擎与关键词过滤本地会话
+cyf ls --engine claude-code --query 退款       # 按指定引擎与关键词过滤本地历史会话
 ```
 
 ---
