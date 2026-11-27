@@ -424,7 +424,8 @@ try {
  */
 export function generateManagedHookSettingsJson(guardScriptPath: string): string {
   const normalizedScript = guardScriptPath.replace(/\\/g, "/");
-  const hookCommand = `node "${normalizedScript}"`;
+  const normalizedNode = process.execPath.replace(/\\/g, "/");
+  const hookCommand = `"${normalizedNode}" "${normalizedScript}"`;
   return JSON.stringify(
     {
       permissions: {

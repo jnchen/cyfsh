@@ -148,11 +148,14 @@ export function GuestEphemeralPortal({
   useEffect(() => {
     if (!guestToken) return;
     void refreshBootstrap();
-    const interval = window.setInterval(() => {
-      void refreshBootstrap();
-    }, 2800);
+    const interval = window.setInterval(
+      () => {
+        void refreshBootstrap();
+      },
+      sending ? 850 : 2800,
+    );
     return () => window.clearInterval(interval);
-  }, [guestToken, refreshBootstrap]);
+  }, [guestToken, refreshBootstrap, sending]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
@@ -669,6 +672,20 @@ export function GuestEphemeralPortal({
                   <Sparkle size={14} weight="fill" />
                 </div>
                 <div className="min-w-0 max-w-full flex-1 overflow-hidden">
+                  {turn.executedTools && turn.executedTools.length > 0 && (
+                    <details className="mb-2 rounded-xl border border-slate-200/80 bg-[#f7f8fa] px-3 py-1.5 text-xs text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-300">
+                      <summary className="cursor-pointer font-medium select-none">
+                        {m.guest.executedToolsSummary(turn.executedTools.length)}
+                      </summary>
+                      <ul className="mt-1.5 space-y-1 border-t border-slate-200/70 pt-1.5 font-mono text-[11px] text-slate-500 dark:border-zinc-800 dark:text-zinc-400">
+                        {turn.executedTools.map((toolItem, idx) => (
+                          <li key={idx} className="truncate">
+                            · {toolItem}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
                   <div className="min-w-0 max-w-full text-slate-800 dark:text-zinc-200">
                     <MarkdownRenderer content={turn.content} />
                   </div>
@@ -687,14 +704,41 @@ export function GuestEphemeralPortal({
               <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
                 <Sparkle size={14} weight="fill" className="animate-pulse" />
               </div>
-              <div className="flex-1 space-y-2 pt-0.5">
-                <div className="text-xs font-medium text-blue-600 dark:text-blue-400">
-                  {m.guest.thinkingStatus(
-                    sendStartedAtMs
-                      ? Math.max(1, Math.floor((nowMs - sendStartedAtMs) / 1000))
-                      : 1,
-                  )}
+              <div className="min-w-0 flex-1 space-y-2 pt-0.5">
+                <div className="truncate text-xs font-medium text-blue-600 dark:text-blue-400">
+                  {bootstrap.liveActivity?.summary
+                    ? `${bootstrap.liveActivity.summary} (${
+                        sendStartedAtMs
+                          ? Math.max(1, Math.floor((nowMs - sendStartedAtMs) / 1000))
+                          : 1
+                      }s)`
+                    : m.guest.thinkingStatus(
+                        sendStartedAtMs
+                          ? Math.max(1, Math.floor((nowMs - sendStartedAtMs) / 1000))
+                          : 1,
+                      )}
                 </div>
+                {bootstrap.liveActivity && bootstrap.liveActivity.recentSteps.length > 0 && (
+                  <div className="space-y-1 rounded-xl border border-slate-200/80 bg-[#f7f8fa] px-3 py-2 font-mono text-[11px] text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-300">
+                    {bootstrap.liveActivity.recentSteps.map((stepText, idx) => {
+                      const isLatest = idx === bootstrap.liveActivity!.recentSteps.length - 1;
+                      return (
+                        <div key={idx} className="flex items-center gap-1.5 truncate">
+                          <span
+                            className={
+                              isLatest
+                                ? "text-blue-600 dark:text-blue-400"
+                                : "text-emerald-600 dark:text-emerald-400"
+                            }
+                          >
+                            {isLatest && bootstrap.liveActivity?.phase === "tool_call" ? "●" : "✓"}
+                          </span>
+                          <span className="truncate">{stepText}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
                 <div className="h-3 w-3/4 animate-pulse rounded-lg bg-slate-100 dark:bg-zinc-800" />
                 <div className="h-3 w-1/2 animate-pulse rounded-lg bg-slate-100 dark:bg-zinc-800" />
               </div>

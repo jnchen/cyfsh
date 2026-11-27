@@ -28,6 +28,7 @@ import {
   type GuestBootstrapView,
   type GuestMessageResponse,
   type GuestTurnMessage,
+  type LiveAgentActivity,
   type PendingPermissionRequest,
   type ShareRecord,
   type ShareStatus,
@@ -110,6 +111,7 @@ function isExpired(expiresAtIso: string): boolean {
 function buildGuestBootstrapView(
   stored: StoredShareInternal,
   guestMessages: GuestTurnMessage[],
+  liveActivity?: LiveAgentActivity,
 ): GuestBootstrapView {
   const { record } = stored;
   return {
@@ -130,6 +132,7 @@ function buildGuestBootstrapView(
     seedMessages: stored.seedMessages,
     guestMessages,
     suggestedPrompts: stored.suggestedPrompts,
+    ...(liveActivity ? { liveActivity } : {}),
   };
 }
 
@@ -259,6 +262,7 @@ export function createCYFGateway(
     string,
     Set<(snapshot: WatchtowerSnapshot) => void>
   >();
+  const liveActivities = new Map<string, LiveAgentActivity>();
 
   function buildWatchtowerSnapshot(shareId: string): WatchtowerSnapshot | null {
     const stored = ledger.getShareInternal(shareId);
@@ -269,6 +273,7 @@ export function createCYFGateway(
     const auditEvents = ledger.listAuditEvents(shareId);
     const approvals = ledger.listApprovals(shareId);
     const auditChainValid = ledger.verifyAuditChain(shareId);
+    const activeLive = liveActivities.get(shareId);
 
     const shouldAttachHandoff =
       stored.record.status === "REVOKED" ||
@@ -294,6 +299,7 @@ export function createCYFGateway(
       pendingApprovals: approvals,
       auditChainValid,
       ...(handoff ? { handoff } : {}),
+      ...(activeLive ? { liveActivity: activeLive } : {}),
     };
   }
 
@@ -1083,6 +1089,7 @@ export function createCYFGateway(
       const bootstrap = buildGuestBootstrapView(
         auth.stored,
         ledger.listGuestMessages(shareId),
+        liveActivities.get(shareId),
       );
       return c.json({ bootstrap });
     }
@@ -1195,6 +1202,7 @@ export function createCYFGateway(
     const bootstrap = buildGuestBootstrapView(
       stored,
       ledger.listGuestMessages(shareId),
+      liveActivities.get(shareId),
     );
     broadcastWatchtowerUpdate(shareId);
 
@@ -1215,6 +1223,7 @@ export function createCYFGateway(
     const bootstrap = buildGuestBootstrapView(
       auth.stored,
       ledger.listGuestMessages(shareId),
+      liveActivities.get(shareId),
     );
     return c.json({ bootstrap });
   });
@@ -1303,27 +1312,137 @@ export function createCYFGateway(
     };
 
     const adapter = adapters.getAdapter(stored.record.engine);
-    const result = await adapter.executeGuestTurn({
-      guestName: tokenPayload.guestName,
-      prompt: parsed.data.content,
-      priorGuestTurns: priorTurns,
-      context: runtimeContext,
-    });
+    let streamedThinkingCount = 0;
 
-    // Private Agent Thinking Trace — appended ONLY to Owner Audit Ledger, NEVER exposed to Guest DTO!
-    ledger.appendAuditEvent({
-      shareId,
-      eventType: "AGENT_THINKING",
-      actor: "AGENT",
-      actorLabel: stored.record.engine,
-      summary: isTurnZh
-        ? `已根据脱敏背景分析问题（原始历史会话保持隔离）`
-        : `Analyzed prompt strictly against approved context brief (raw history isolated)`,
-      detail: {
-        thinkingTrace: result.thinkingTrace,
-        activeWhispersCount: stored.ownerWhispers.length,
-      },
+    liveActivities.set(shareId, {
+      phase: "starting",
+      summary: isTurnZh ? "已启动隔离会话，等待模型响应…" : "Starting isolated agent session…",
+      toolCount: 0,
+      recentSteps: [],
+      startedAt: promptTime,
+      updatedAt: promptTime,
     });
+    broadcastWatchtowerUpdate(shareId);
+
+    let result: Awaited<ReturnType<typeof adapter.executeGuestTurn>>;
+    try {
+      result = await adapter.executeGuestTurn({
+        guestName: tokenPayload.guestName,
+        prompt: parsed.data.content,
+        priorGuestTurns: priorTurns,
+        context: runtimeContext,
+        onStreamEvent: (ev) => {
+          const nowIso = new Date().toISOString();
+          const current = liveActivities.get(shareId) ?? {
+            phase: "starting",
+            summary: "",
+            toolCount: 0,
+            recentSteps: [],
+            startedAt: promptTime,
+            updatedAt: nowIso,
+          };
+
+          if (ev.type === "thinking") {
+            liveActivities.set(shareId, {
+              ...current,
+              phase: "thinking",
+              summary: isTurnZh ? "AI 正在思考分析…" : "AI is reasoning…",
+              updatedAt: nowIso,
+            });
+            if (streamedThinkingCount < 8 && ev.summary.trim().length > 0) {
+              streamedThinkingCount += 1;
+              ledger.appendAuditEvent({
+                shareId,
+                eventType: "AGENT_THINKING",
+                actor: "AGENT",
+                actorLabel: stored.record.engine,
+                summary:
+                  ev.summary.length > 160 ? `${ev.summary.slice(0, 160)}...` : ev.summary,
+                detail: {
+                  thinkingTrace: ev.summary,
+                  streamedLive: true,
+                  stepIndex: streamedThinkingCount,
+                },
+                createdAt: nowIso,
+              });
+            }
+            broadcastWatchtowerUpdate(shareId);
+          } else if (ev.type === "tool_call") {
+            const stepLabel = ev.inputSummary
+              ? `${ev.toolName} · ${ev.inputSummary}`
+              : ev.toolName;
+            const nextCount = current.toolCount + 1;
+            const nextSteps = [...current.recentSteps, stepLabel].slice(-6);
+            liveActivities.set(shareId, {
+              ...current,
+              phase: "tool_call",
+              toolName: ev.toolName,
+              summary: isTurnZh ? `正在调用 ${stepLabel}` : `Running ${stepLabel}`,
+              toolCount: nextCount,
+              recentSteps: nextSteps,
+              updatedAt: nowIso,
+            });
+            ledger.appendAuditEvent({
+              shareId,
+              eventType: "AGENT_TOOL_CALL",
+              actor: "AGENT",
+              actorLabel: stored.record.engine,
+              summary: isTurnZh ? `调用工具 ${stepLabel}` : `Tool call: ${stepLabel}`,
+              detail: {
+                toolName: ev.toolName,
+                inputSummary: ev.inputSummary,
+                toolSequence: nextCount,
+              },
+              createdAt: nowIso,
+            });
+            broadcastWatchtowerUpdate(shareId);
+          } else if (ev.type === "tool_result" && ev.isError) {
+            ledger.appendAuditEvent({
+              shareId,
+              eventType: "TOOL_INTERCEPTED",
+              actor: "GUARD",
+              actorLabel: "CYFFailClosedGuard",
+              summary: isTurnZh
+                ? `已实时拦截越界访问请求`
+                : `Blocked out-of-scope path access in real time`,
+              detail: {
+                preview: ev.preview,
+                streamedLive: true,
+              },
+              createdAt: nowIso,
+            });
+            broadcastWatchtowerUpdate(shareId);
+          } else if (ev.type === "synthesizing") {
+            liveActivities.set(shareId, {
+              ...current,
+              phase: "synthesizing",
+              summary: isTurnZh ? "上下文检索完成，正在整理最终回复…" : "Synthesizing final response…",
+              updatedAt: nowIso,
+            });
+            broadcastWatchtowerUpdate(shareId);
+          }
+        },
+      });
+    } finally {
+      liveActivities.delete(shareId);
+    }
+
+    // Private Agent Thinking Trace — append fallback summary if no live thinking chunks were streamed
+    if (streamedThinkingCount === 0 && result.thinkingTrace) {
+      ledger.appendAuditEvent({
+        shareId,
+        eventType: "AGENT_THINKING",
+        actor: "AGENT",
+        actorLabel: stored.record.engine,
+        summary: isTurnZh
+          ? `已根据脱敏背景分析问题（原始历史会话保持隔离）`
+          : `Analyzed prompt strictly against approved context brief (raw history isolated)`,
+        detail: {
+          thinkingTrace: result.thinkingTrace,
+          activeWhispersCount: stored.ownerWhispers.length,
+        },
+      });
+    }
 
     let pendingApproval: PendingPermissionRequest | undefined;
     let currentStatus: ShareStatus = stored.record.status;
@@ -1389,6 +1508,9 @@ export function createCYFGateway(
       createdAt: new Date().toISOString(),
       ...(result.blockedByGuard ? { blockedByGuard: true } : {}),
       ...(result.runtimeSource ? { runtimeSource: result.runtimeSource } : {}),
+      ...(result.executedTools && result.executedTools.length > 0
+        ? { executedTools: result.executedTools }
+        : {}),
     };
     ledger.insertGuestMessage(shareId, replyTurn);
 

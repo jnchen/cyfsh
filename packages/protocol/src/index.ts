@@ -241,6 +241,16 @@ export interface GuestSeedMessage {
   timestamp: string;
 }
 
+export interface LiveAgentActivity {
+  phase: "starting" | "thinking" | "tool_call" | "synthesizing";
+  toolName?: string;
+  summary: string;
+  toolCount: number;
+  recentSteps: string[];
+  startedAt: string;
+  updatedAt: string;
+}
+
 export interface GuestTurnMessage {
   id: string;
   role: "guest" | "assistant" | "system_notice";
@@ -249,6 +259,7 @@ export interface GuestTurnMessage {
   createdAt: string;
   blockedByGuard?: boolean;
   runtimeSource?: "live-cli" | "sandbox";
+  executedTools?: string[];
 }
 
 export interface GuestBootstrapView {
@@ -267,6 +278,7 @@ export interface GuestBootstrapView {
   seedMessages: GuestSeedMessage[];
   guestMessages: GuestTurnMessage[];
   suggestedPrompts: string[];
+  liveActivity?: LiveAgentActivity;
 }
 
 export const GuestAuthRequestSchema = z.object({
@@ -311,6 +323,7 @@ export const AuditEventTypeSchema = z.enum([
   "GUEST_AUTH",
   "GUEST_PROMPT",
   "AGENT_THINKING",
+  "AGENT_TOOL_CALL",
   "TOOL_INTERCEPTED",
   "APPROVAL_REQUESTED",
   "APPROVAL_RESOLVED",
@@ -355,6 +368,7 @@ export interface WatchtowerSnapshot {
   pendingApprovals: PendingPermissionRequest[];
   auditChainValid: boolean;
   handoff?: HandoffBundle;
+  liveActivity?: LiveAgentActivity;
 }
 
 export const ApprovalDecisionRequestSchema = z.object({

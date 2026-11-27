@@ -99,11 +99,19 @@ export interface EngineLaunchSpec {
   generatedFiles: GeneratedGuardFile[];
 }
 
+export type RuntimeStreamEvent =
+  | { type: "init"; model?: string; tools?: string[] }
+  | { type: "thinking"; summary: string }
+  | { type: "tool_call"; toolName: string; inputSummary: string }
+  | { type: "tool_result"; isError: boolean; preview: string }
+  | { type: "synthesizing" };
+
 export interface RuntimeTurnRequest {
   guestName: string;
   prompt: string;
   priorGuestTurns: GuestTurnMessage[];
   context: RuntimeInjectedContext;
+  onStreamEvent?: (event: RuntimeStreamEvent) => void;
 }
 
 export interface PendingGreyZoneEscalation {
@@ -133,6 +141,7 @@ export interface RuntimeTurnResult {
   thinkingTrace: string;
   blockedByGuard: boolean;
   runtimeSource?: "live-cli" | "sandbox";
+  executedTools?: string[];
   guardInterception?: GuardInterceptionDetail;
   greyZoneEscalation?: PendingGreyZoneEscalation;
   draftDiffPreview?: string;

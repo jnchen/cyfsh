@@ -169,6 +169,7 @@ export class AuditLedger {
         created_at TEXT NOT NULL,
         blocked_by_guard INTEGER NOT NULL DEFAULT 0,
         runtime_source TEXT,
+        executed_tools_json TEXT,
         FOREIGN KEY (share_id) REFERENCES shares(share_id)
       );
 
@@ -213,6 +214,9 @@ export class AuditLedger {
       .all() as Record<string, unknown>[];
     if (!cols.some((c) => readString(c, "name") === "runtime_source")) {
       this.db.exec(`ALTER TABLE guest_messages ADD COLUMN runtime_source TEXT`);
+    }
+    if (!cols.some((c) => readString(c, "name") === "executed_tools_json")) {
+      this.db.exec(`ALTER TABLE guest_messages ADD COLUMN executed_tools_json TEXT`);
     }
   }
 
@@ -410,8 +414,8 @@ export class AuditLedger {
   insertGuestMessage(shareId: string, message: GuestTurnMessage): GuestTurnMessage {
     this.db
       .prepare(
-        `INSERT INTO guest_messages (id, share_id, role, guest_name, content, created_at, blocked_by_guard, runtime_source)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO guest_messages (id, share_id, role, guest_name, content, created_at, blocked_by_guard, runtime_source, executed_tools_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         message.id,
@@ -422,6 +426,9 @@ export class AuditLedger {
         message.createdAt,
         message.blockedByGuard ? 1 : 0,
         message.runtimeSource ?? null,
+        message.executedTools && message.executedTools.length > 0
+          ? JSON.stringify(message.executedTools)
+          : null,
       );
     return message;
   }
@@ -444,6 +451,10 @@ export class AuditLedger {
         runtimeSourceRaw === "live-cli" || runtimeSourceRaw === "sandbox"
           ? runtimeSourceRaw
           : undefined;
+      const executedToolsRaw = readOptionalString(row, "executed_tools_json");
+      const executedTools = executedToolsRaw
+        ? parseJsonArray<string>(executedToolsRaw).filter((item) => typeof item === "string")
+        : [];
 
       return {
         id: readString(row, "id"),
@@ -453,6 +464,7 @@ export class AuditLedger {
         createdAt: readString(row, "created_at"),
         ...(blocked ? { blockedByGuard: true } : {}),
         ...(runtimeSource ? { runtimeSource } : {}),
+        ...(executedTools.length > 0 ? { executedTools } : {}),
       };
     });
   }

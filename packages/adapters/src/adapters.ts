@@ -13,6 +13,7 @@ import type {
   EngineLaunchSpec,
   ResolvedSpawnTarget,
   RuntimeInjectedContext,
+  RuntimeStreamEvent,
   RuntimeTurnRequest,
   RuntimeTurnResult,
 } from "./types.js";
@@ -327,6 +328,241 @@ function parseStructuredJsonRecords(records: Record<string, unknown>[]): ParsedC
   };
 }
 
+function sanitizeRelativeToolSummary(rawValue: string, workspaceRoot: string): string {
+  const normVal = rawValue.replace(/\\/g, "/").trim();
+  const normWs = workspaceRoot.replace(/\\/g, "/").replace(/\/+$/, "").trim();
+  if (!normVal) return "";
+  if (normWs) {
+    const lowerVal = normVal.toLowerCase();
+    const lowerWs = normWs.toLowerCase();
+    if (lowerVal === lowerWs) return ".";
+    if (lowerVal.startsWith(`${lowerWs}/`)) {
+      return normVal.slice(normWs.length + 1);
+    }
+  }
+  // Never expose absolute host home/system paths in live UI summaries
+  if (/^(?:[a-zA-Z]:\/|\/Users\/|\/home\/)/.test(normVal)) {
+    const parts = normVal.split("/").filter(Boolean);
+    return parts.slice(-2).join("/");
+  }
+  return normVal;
+}
+
+function summarizeStreamToolInput(input: unknown, workspaceRoot: string): string {
+  if (typeof input !== "object" || input === null) return "";
+  const rec = input as Record<string, unknown>;
+  const parts: string[] = [];
+  for (const key of ["pattern", "query", "glob"] as const) {
+    if (typeof rec[key] === "string" && rec[key].trim()) {
+      parts.push(rec[key].trim().slice(0, 60));
+      break;
+    }
+  }
+  for (const key of ["file_path", "path", "target_file"] as const) {
+    if (typeof rec[key] === "string" && rec[key].trim()) {
+      const rel = sanitizeRelativeToolSummary(rec[key], workspaceRoot);
+      if (rel && rel !== ".") parts.push(rel.slice(0, 80));
+      break;
+    }
+  }
+  if (parts.length === 0 && typeof rec["command"] === "string" && rec["command"].trim()) {
+    parts.push(rec["command"].trim().slice(0, 60));
+  }
+  return parts.join(" in ");
+}
+
+function createClaudeStreamLineInspector(
+  workspaceRoot: string,
+  onStreamEvent?: (event: RuntimeStreamEvent) => void,
+): {
+  executedTools: string[];
+  onLine: (line: string) => boolean;
+} {
+  const executedTools: string[] = [];
+
+  const onLine = (line: string): boolean => {
+    if (!line.startsWith("{")) return false;
+    try {
+      const obj = JSON.parse(line) as Record<string, unknown>;
+      const recType = typeof obj["type"] === "string" ? obj["type"] : "";
+
+      if (recType === "system" && obj["subtype"] === "init") {
+        const tools = Array.isArray(obj["tools"])
+          ? obj["tools"].filter((t): t is string => typeof t === "string")
+          : undefined;
+        onStreamEvent?.({ type: "init", tools });
+        return false;
+      }
+
+      if (
+        recType === "assistant" &&
+        typeof obj["message"] === "object" &&
+        obj["message"] !== null
+      ) {
+        const msg = obj["message"] as Record<string, unknown>;
+        if (Array.isArray(msg["content"])) {
+          for (const block of msg["content"]) {
+            if (typeof block !== "object" || block === null) continue;
+            const b = block as Record<string, unknown>;
+            const bType = typeof b["type"] === "string" ? b["type"] : "";
+            if (
+              (bType === "thinking" || bType === "reasoning") &&
+              (typeof b["thinking"] === "string" || typeof b["text"] === "string")
+            ) {
+              const txt = (
+                typeof b["thinking"] === "string" ? b["thinking"] : (b["text"] as string)
+              ).trim();
+              if (txt) {
+                onStreamEvent?.({ type: "thinking", summary: txt });
+              }
+            } else if (bType === "tool_use" && typeof b["name"] === "string") {
+              const toolName = b["name"];
+              const inputSummary = summarizeStreamToolInput(b["input"], workspaceRoot);
+              const badge = inputSummary ? `${toolName} (${inputSummary})` : toolName;
+              executedTools.push(badge);
+              onStreamEvent?.({ type: "tool_call", toolName, inputSummary });
+            }
+          }
+        }
+        return false;
+      }
+
+      if (
+        recType === "user" &&
+        typeof obj["message"] === "object" &&
+        obj["message"] !== null
+      ) {
+        const msg = obj["message"] as Record<string, unknown>;
+        if (Array.isArray(msg["content"])) {
+          for (const block of msg["content"]) {
+            if (typeof block !== "object" || block === null) continue;
+            const b = block as Record<string, unknown>;
+            if (b["type"] === "tool_result") {
+              const snippet = extractToolResultSnippet(b["content"]);
+              const blocked = snippet.includes("[CYFGuard]");
+              onStreamEvent?.({
+                type: "tool_result",
+                isError: blocked || b["is_error"] === true,
+                preview: snippet.slice(0, 240),
+              });
+            }
+          }
+        }
+        return false;
+      }
+
+      // Terminal frame: `claude` / `codebuddy` `-p --output-format stream-json` has finished!
+      // Immediately trigger completion grace reaping so dangling OTel/HTTP sockets never hang until timeout!
+      if (recType === "result") {
+        return true;
+      }
+    } catch {
+      // Ignore malformed line
+    }
+    return false;
+  };
+
+  return { executedTools, onLine };
+}
+
+function createCodexStreamLineInspector(
+  workspaceRoot: string,
+  onStreamEvent?: (event: RuntimeStreamEvent) => void,
+): {
+  executedTools: string[];
+  onLine: (line: string) => boolean;
+} {
+  const executedTools: string[] = [];
+
+  const onLine = (line: string): boolean => {
+    if (!line.startsWith("{")) return false;
+    try {
+      const ev = JSON.parse(line) as Record<string, unknown>;
+      const evType = typeof ev["type"] === "string" ? ev["type"] : "";
+      const item =
+        typeof ev["item"] === "object" && ev["item"] !== null
+          ? (ev["item"] as Record<string, unknown>)
+          : undefined;
+
+      if (evType === "item.completed" && item) {
+        if (item["type"] === "reasoning" && typeof item["text"] === "string" && item["text"].trim()) {
+          onStreamEvent?.({ type: "thinking", summary: item["text"].trim() });
+        }
+      } else if (evType === "item.started" && item) {
+        const iType = typeof item["type"] === "string" ? item["type"] : "";
+        if (iType === "command_execution" || iType.includes("tool") || iType.includes("search")) {
+          const cmd =
+            typeof item["command"] === "string"
+              ? sanitizeRelativeToolSummary(item["command"], workspaceRoot).slice(0, 60)
+              : "";
+          const toolName = iType === "command_execution" ? "ReadShell" : iType;
+          executedTools.push(cmd ? `${toolName} (${cmd})` : toolName);
+          onStreamEvent?.({ type: "tool_call", toolName, inputSummary: cmd });
+        }
+      } else if (evType === "turn.completed" || evType === "turn.failed") {
+        return true;
+      }
+    } catch {
+      // Ignore
+    }
+    return false;
+  };
+
+  return { executedTools, onLine };
+}
+
+function createOpenCodeStreamLineInspector(
+  workspaceRoot: string,
+  onStreamEvent?: (event: RuntimeStreamEvent) => void,
+): {
+  executedTools: string[];
+  onLine: (line: string) => boolean;
+} {
+  const executedTools: string[] = [];
+
+  const onLine = (line: string): boolean => {
+    if (!line.startsWith("{")) return false;
+    try {
+      const ev = JSON.parse(line) as Record<string, unknown>;
+      const evType = typeof ev["type"] === "string" ? ev["type"] : "";
+      const part =
+        typeof ev["part"] === "object" && ev["part"] !== null
+          ? (ev["part"] as Record<string, unknown>)
+          : undefined;
+      if (
+        (evType === "reasoning" || evType === "thinking") &&
+        part &&
+        typeof part["text"] === "string" &&
+        part["text"].trim()
+      ) {
+        onStreamEvent?.({ type: "thinking", summary: part["text"].trim() });
+      } else if ((evType === "tool_use" || evType === "tool") && part) {
+        const toolName =
+          typeof part["tool"] === "string"
+            ? part["tool"]
+            : typeof part["name"] === "string"
+              ? part["name"]
+              : "tool";
+        const state =
+          typeof part["state"] === "object" && part["state"] !== null
+            ? (part["state"] as Record<string, unknown>)
+            : undefined;
+        const inputSummary = summarizeStreamToolInput(
+          state?.["input"] ?? part["input"],
+          workspaceRoot,
+        );
+        executedTools.push(inputSummary ? `${toolName} (${inputSummary})` : toolName);
+        onStreamEvent?.({ type: "tool_call", toolName, inputSummary });
+      }
+    } catch {
+      // Ignore
+    }
+    return false;
+  };
+
+  return { executedTools, onLine };
+}
+
 export { resolveSafeWorkingDir };
 export function parseClaudeJsonOutput(rawStdout: string): ParsedCliStreamOutput {
   const trimmed = rawStdout.trim();
@@ -533,10 +769,13 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
     stdinPayload?: string;
     idleTimeoutMs?: number;
     maxTotalTimeoutMs?: number;
+    completionGraceMs?: number;
+    onStdoutLine?: (line: string) => boolean | void;
   }): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
     const idleTimeoutMs = params.idleTimeoutMs ?? this.options.turnTimeoutMs ?? 90_000;
     const maxTotalTimeoutMs =
       params.maxTotalTimeoutMs ?? Math.max(Math.round(idleTimeoutMs * 2.5), 210_000);
+    const completionGraceMs = params.completionGraceMs ?? 220;
 
     return new Promise((resolve, reject) => {
       const child = spawn(
@@ -552,11 +791,14 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
       );
 
       let stdout = "";
+      let stdoutLineBuffer = "";
       let stderr = "";
       let timedOut = false;
+      let completedViaTerminalFrame = false;
       let settled = false;
       let idleTimer: ReturnType<typeof setTimeout> | null = null;
       let postKillTimer: ReturnType<typeof setTimeout> | null = null;
+      let completionGraceTimer: ReturnType<typeof setTimeout> | null = null;
 
       const clearAllTimers = () => {
         if (idleTimer) {
@@ -568,14 +810,31 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
           clearTimeout(postKillTimer);
           postKillTimer = null;
         }
+        if (completionGraceTimer) {
+          clearTimeout(completionGraceTimer);
+          completionGraceTimer = null;
+        }
       };
 
       const finish = (code: number | null) => {
         if (settled) return;
         settled = true;
+        if (stdoutLineBuffer.trim() && params.onStdoutLine) {
+          try {
+            params.onStdoutLine(stdoutLineBuffer.trim());
+          } catch {
+            // Ignore
+          }
+          stdoutLineBuffer = "";
+        }
         clearAllTimers();
         this.activeProcesses.delete(params.shareId);
-        resolve({ code, stdout, stderr, timedOut });
+        resolve({
+          code: completedViaTerminalFrame && code === null ? 0 : code,
+          stdout,
+          stderr,
+          timedOut: completedViaTerminalFrame ? false : timedOut,
+        });
       };
 
       const killChild = () => {
@@ -599,17 +858,19 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
         }
         if (!postKillTimer) {
           postKillTimer = setTimeout(() => {
-            finish(null);
+            finish(completedViaTerminalFrame ? 0 : null);
           }, 1500);
         }
       };
 
       const resetIdleTimer = () => {
-        if (settled) return;
+        if (settled || completedViaTerminalFrame) return;
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => {
-          timedOut = true;
-          killChild();
+          if (!completedViaTerminalFrame) {
+            timedOut = true;
+            killChild();
+          }
         }, idleTimeoutMs);
       };
 
@@ -617,13 +878,45 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
       resetIdleTimer();
 
       const totalTimer = setTimeout(() => {
-        timedOut = true;
-        killChild();
+        if (!completedViaTerminalFrame) {
+          timedOut = true;
+          killChild();
+        }
       }, maxTotalTimeoutMs);
 
       child.stdout.on("data", (chunk: Buffer) => {
-        stdout += chunk.toString("utf8");
+        const text = chunk.toString("utf8");
+        stdout += text;
         resetIdleTimer();
+
+        if (params.onStdoutLine) {
+          stdoutLineBuffer += text;
+          const lines = stdoutLineBuffer.split(/\r?\n/);
+          stdoutLineBuffer = lines.pop() ?? "";
+          for (const rawLine of lines) {
+            const trimmed = rawLine.trim();
+            if (!trimmed) continue;
+            let shouldCompleteNow = false;
+            try {
+              shouldCompleteNow = Boolean(params.onStdoutLine(trimmed));
+            } catch {
+              // Ignore listener errors
+            }
+            if (shouldCompleteNow && !completedViaTerminalFrame) {
+              completedViaTerminalFrame = true;
+              if (idleTimer) {
+                clearTimeout(idleTimer);
+                idleTimer = null;
+              }
+              completionGraceTimer = setTimeout(() => {
+                if (!settled) {
+                  killChild();
+                  finish(0);
+                }
+              }, completionGraceMs);
+            }
+          }
+        }
       });
       child.stderr.on("data", (chunk: Buffer) => {
         stderr += chunk.toString("utf8");
@@ -826,6 +1119,7 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
       : buildConversationTurnPayload(request);
 
     const childEnv = this.buildBaseEnv(context, bundle.guardScriptPath);
+    const inspector = createClaudeStreamLineInspector(safeWs.cwd, request.onStreamEvent);
     const { code, stdout, stderr, timedOut } = await this.spawnAndCollect({
       shareId: context.shareId,
       target,
@@ -833,11 +1127,13 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
       cwd: safeWs.cwd,
       env: childEnv,
       stdinPayload: turnInput,
+      onStdoutLine: inspector.onLine,
     });
 
     if (code === 2) {
       return {
         blockedByGuard: true,
+        executedTools: inspector.executedTools,
         guardInterception: {
           ruleId: "SENSITIVE_FILE_ACCESS",
           targetOrPattern: "claude PreToolUse Hook",
@@ -852,6 +1148,7 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
     if (parsed.reply) {
       return {
         blockedByGuard: false,
+        executedTools: inspector.executedTools,
         thinkingTrace:
           parsed.thinking ||
           `[Claude Code Live CLI (exit=${String(code)}, fork=${String(usesNativeFork)})]`,
@@ -864,6 +1161,8 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
       (parsed.hitMaxTurns || timedOut) &&
       (parsed.observations.length > 0 || parsed.thinking.length > 0)
     ) {
+      request.onStreamEvent?.({ type: "synthesizing" });
+      const synthInspector = createClaudeStreamLineInspector(safeWs.cwd);
       const synthesisInput = [
         turnInput,
         "",
@@ -898,11 +1197,13 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
         stdinPayload: synthesisInput,
         idleTimeoutMs: 45_000,
         maxTotalTimeoutMs: 60_000,
+        onStdoutLine: synthInspector.onLine,
       });
       const synthParsed = parseClaudeJsonOutput(synthRes.stdout);
       if (synthParsed.reply) {
         return {
           blockedByGuard: false,
+          executedTools: inspector.executedTools,
           thinkingTrace:
             [parsed.thinking, synthParsed.thinking].filter(Boolean).join("\n") ||
             `[Claude Code Synthesized After Inspection]`,
@@ -1100,6 +1401,7 @@ export class CodexAdapter extends BaseEngineAdapter {
         : buildConversationTurnPayload(request),
     ].join("\n");
 
+    const codexInspector = createCodexStreamLineInspector(safeWs.cwd, request.onStreamEvent);
     const { code, stdout, stderr, timedOut } = await this.spawnAndCollect({
       shareId: context.shareId,
       target,
@@ -1107,12 +1409,15 @@ export class CodexAdapter extends BaseEngineAdapter {
       cwd: safeWs.cwd,
       env: this.buildBaseEnv(context, bundle.guardScriptPath),
       stdinPayload,
+      completionGraceMs: 320,
+      onStdoutLine: codexInspector.onLine,
     });
 
     const parsed = parseCodexExecOutput(stdout, lastMsgFile);
     if (parsed.reply) {
       return {
         blockedByGuard: false,
+        executedTools: codexInspector.executedTools,
         thinkingTrace:
           parsed.thinking ||
           `[Codex Live CLI (exit=${String(code)}, sandbox=read-only, ephemeral=true)]`,
@@ -1293,6 +1598,7 @@ export class OpenCodeAdapter extends BaseEngineAdapter {
       },
     });
 
+    const ocInspector = createOpenCodeStreamLineInspector(safeWs.cwd, request.onStreamEvent);
     const { code, stdout, stderr, timedOut } = await this.spawnAndCollect({
       shareId: context.shareId,
       target,
@@ -1302,12 +1608,14 @@ export class OpenCodeAdapter extends BaseEngineAdapter {
         ...this.buildBaseEnv(context, bundle.guardScriptPath),
         OPENCODE_CONFIG_CONTENT: strictReadOnlyConfig,
       },
+      onStdoutLine: ocInspector.onLine,
     });
 
     const parsed = parseOpenCodeJsonOutput(stdout);
     if (parsed.reply) {
       return {
         blockedByGuard: false,
+        executedTools: ocInspector.executedTools,
         thinkingTrace:
           parsed.thinking ||
           `[OpenCode Live CLI (exit=${String(code)}, archived=true)]`,
@@ -1533,6 +1841,18 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
         ? "Read,Glob,Grep,Edit,Write"
         : "Read,Glob,Grep";
 
+    // When workspace files exist, use `--append-system-prompt` so CodeBuddy retains native tool schemas;
+    // when workspace does not exist (`--tools=""`), use `--system-prompt-file` so CodeBuddy doesn't hallucinate `<tool_calls>` XML!
+    const effectiveEnvelope = safeWs.workspaceExists
+      ? systemPromptPayload
+      : `${systemPromptPayload}\n\nNote: No local repository files are mounted for this share. Answer directly and concisely from the approved context above without attempting any file or tool calls.`;
+    fs.writeFileSync(systemEnvelopeFile, effectiveEnvelope, "utf8");
+
+    const promptFlagArgs =
+      safeWs.workspaceExists && systemPromptPayload.length <= 6000
+        ? ["--append-system-prompt", systemPromptPayload]
+        : ["--system-prompt-file", systemEnvelopeFile];
+
     const cliArgs: string[] = [
       "-p",
       "--output-format",
@@ -1550,8 +1870,7 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
       ...(safeWs.workspaceExists ? [`--allowedTools=${allowedTools}`] : []),
       "--permission-mode",
       "dontAsk",
-      "--system-prompt-file",
-      systemEnvelopeFile,
+      ...promptFlagArgs,
       ...(usesNativeFork ? ["--resume", context.rawSessionId, "--fork-session"] : []),
     ];
 
@@ -1560,6 +1879,7 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
       : buildConversationTurnPayload(request);
 
     const childEnv = this.buildBaseEnv(context, bundle.guardScriptPath);
+    const inspector = createClaudeStreamLineInspector(safeWs.cwd, request.onStreamEvent);
     const { code, stdout, stderr, timedOut } = await this.spawnAndCollect({
       shareId: context.shareId,
       target,
@@ -1567,11 +1887,13 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
       cwd: safeWs.cwd,
       env: childEnv,
       stdinPayload: turnInput,
+      onStdoutLine: inspector.onLine,
     });
 
     if (code === 2) {
       return {
         blockedByGuard: true,
+        executedTools: inspector.executedTools,
         guardInterception: {
           ruleId: "SENSITIVE_FILE_ACCESS",
           targetOrPattern: "codebuddy PreToolUse Hook",
@@ -1586,6 +1908,7 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
     if (parsed.reply) {
       return {
         blockedByGuard: false,
+        executedTools: inspector.executedTools,
         thinkingTrace:
           parsed.thinking ||
           `[CodeBuddy Live CLI (exit=${String(code)}, fork=${String(usesNativeFork)})]`,
@@ -1598,6 +1921,8 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
       (parsed.hitMaxTurns || timedOut) &&
       (parsed.observations.length > 0 || parsed.thinking.length > 0)
     ) {
+      request.onStreamEvent?.({ type: "synthesizing" });
+      const synthInspector = createClaudeStreamLineInspector(safeWs.cwd);
       const synthesisInput = [
         turnInput,
         "",
@@ -1624,19 +1949,20 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
           bundle.emptyMcpConfigPath,
           "--no-session-persistence",
           "--tools=",
-          "--system-prompt-file",
-          systemEnvelopeFile,
+          ...promptFlagArgs,
         ],
         cwd: safeWs.cwd,
         env: childEnv,
         stdinPayload: synthesisInput,
         idleTimeoutMs: 45_000,
         maxTotalTimeoutMs: 60_000,
+        onStdoutLine: synthInspector.onLine,
       });
       const synthParsed = parseClaudeJsonOutput(synthRes.stdout);
       if (synthParsed.reply) {
         return {
           blockedByGuard: false,
+          executedTools: inspector.executedTools,
           thinkingTrace:
             [parsed.thinking, synthParsed.thinking].filter(Boolean).join("\n") ||
             `[CodeBuddy Synthesized After Inspection]`,

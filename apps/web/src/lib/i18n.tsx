@@ -147,6 +147,8 @@ export interface UiMessages {
     filterSecurity: string;
     emptyAuditEvents: string;
     thinkingOwnerOnly: string;
+    toolCallBadge: string;
+    liveActivityBanner: (summary: string, toolCount: number) => string;
     toolBlocked: string;
     whisperPrivate: string;
     hideDetail: string;
@@ -192,6 +194,7 @@ export interface UiMessages {
     agentLabel: string;
     generatingAria: string;
     thinkingStatus: (elapsedSec: number) => string;
+    executedToolsSummary: (count: number) => string;
     awaitingApprovalNotice: (host: string) => string;
     closedByHostTitle: (host: string) => string;
     closedByHostDesc: (turns: number) => string;
@@ -334,6 +337,9 @@ const MESSAGES_ZH: UiMessages = {
     filterSecurity: "安全拦截",
     emptyAuditEvents: "等待同事打开链接开始对话…",
     thinkingOwnerOnly: "AI 内部思考（仅你可见）",
+    toolCallBadge: "实时工具调用",
+    liveActivityBanner: (summary, toolCount) =>
+      toolCount > 0 ? `${summary}（已调用 ${toolCount} 次工具）` : summary,
     toolBlocked: "已自动拦截敏感操作",
     whisperPrivate: "你发给 AI 的悄悄话",
     hideDetail: "收起详情",
@@ -382,6 +388,7 @@ const MESSAGES_ZH: UiMessages = {
       elapsedSec < 4
         ? "AI 正在思考问题…"
         : `AI 正在只读分析项目上下文并整理回复… (${elapsedSec}s)`,
+    executedToolsSummary: (count) => `已只读查看 ${count} 处项目上下文`,
     awaitingApprovalNotice: (host) => `该操作需要发起人（${host}）确认，请稍候…`,
     closedByHostTitle: (host) => `${host} 已结束本次分享`,
     closedByHostDesc: (turns) => `你们的 ${turns} 轮沟通要点已自动汇总给发起人，现在可以关闭页面了。`,
@@ -526,6 +533,9 @@ const MESSAGES_EN: UiMessages = {
     filterSecurity: "Safety",
     emptyAuditEvents: "Waiting for your teammate to join and start chatting…",
     thinkingOwnerOnly: "AI Thinking (Owner only)",
+    toolCallBadge: "Tool Call",
+    liveActivityBanner: (summary, toolCount) =>
+      toolCount > 0 ? `${summary} (${toolCount} tool calls)` : summary,
     toolBlocked: "Blocked unsafe action",
     whisperPrivate: "Private note to AI",
     hideDetail: "Hide detail",
@@ -574,6 +584,7 @@ const MESSAGES_EN: UiMessages = {
       elapsedSec < 4
         ? "AI is thinking…"
         : `AI is inspecting project context and drafting a reply… (${elapsedSec}s)`,
+    executedToolsSummary: (count) => `Inspected ${count} read-only workspace item${count > 1 ? "s" : ""}`,
     awaitingApprovalNotice: (host) => `Waiting for ${host} to approve this action…`,
     closedByHostTitle: (host) => `Ended by ${host}`,
     closedByHostDesc: (turns) =>

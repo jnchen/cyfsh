@@ -61,6 +61,7 @@ function AuditEventItem({ event }: { event: AuditEvent }) {
   const [expanded, setExpanded] = useState(false);
 
   const isThinking = event.eventType === "AGENT_THINKING";
+  const isToolCall = event.eventType === "AGENT_TOOL_CALL";
   const isIntercepted = event.eventType === "TOOL_INTERCEPTED";
   const isApproval =
     event.eventType === "APPROVAL_REQUESTED" || event.eventType === "APPROVAL_RESOLVED";
@@ -70,7 +71,7 @@ function AuditEventItem({ event }: { event: AuditEvent }) {
     ? "border-rose-200 bg-rose-50/70 text-rose-900 dark:border-rose-500/40 dark:bg-rose-950/30 dark:text-rose-100"
     : isApproval
       ? "border-amber-200 bg-amber-50/70 text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-100"
-      : isWhisper
+      : isWhisper || isToolCall
         ? "border-blue-200 bg-blue-50/60 text-slate-800 dark:border-blue-500/35 dark:bg-blue-950/25 dark:text-zinc-100"
         : "border-slate-200/80 bg-white text-slate-800 dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-200";
 
@@ -82,6 +83,11 @@ function AuditEventItem({ event }: { event: AuditEvent }) {
             <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-zinc-800 dark:text-zinc-300">
               <Eye size={11} />
               <span>{m.watchtower.thinkingOwnerOnly}</span>
+            </span>
+          ) : isToolCall ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:bg-blue-950/80 dark:text-blue-300">
+              <Sparkle size={11} weight="fill" />
+              <span>{m.watchtower.toolCallBadge}</span>
             </span>
           ) : isIntercepted ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-medium text-rose-700 dark:bg-rose-950/80 dark:text-rose-300">
@@ -261,7 +267,9 @@ export function LiveWatchtowerPanel({
 
   const filteredEvents = (snapshot?.auditEvents ?? []).filter((ev) => {
     if (auditFilter === "ALL") return true;
-    if (auditFilter === "THINKING") return ev.eventType === "AGENT_THINKING";
+    if (auditFilter === "THINKING") {
+      return ev.eventType === "AGENT_THINKING" || ev.eventType === "AGENT_TOOL_CALL";
+    }
     if (auditFilter === "SECURITY") {
       return (
         ev.eventType === "TOOL_INTERCEPTED" ||
@@ -272,11 +280,12 @@ export function LiveWatchtowerPanel({
     }
     return (
       ev.eventType === "GUEST_PROMPT" ||
+      ev.eventType === "AGENT_TOOL_CALL" ||
       ev.eventType === "AGENT_REPLY" ||
       ev.eventType === "OWNER_WHISPER" ||
       ev.eventType === "GUEST_AUTH"
     );
-  });
+  }).slice().reverse();
 
   const handleKillSwitch = async () => {
     setActionError(null);
@@ -567,6 +576,18 @@ export function LiveWatchtowerPanel({
                   )}
 
                   <div className="space-y-2.5">
+                    {snapshot?.liveActivity && (
+                      <div className="flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/80 px-3 py-2 text-xs text-blue-800 dark:border-blue-500/40 dark:bg-blue-950/40 dark:text-blue-200">
+                        <Sparkle size={14} weight="fill" className="shrink-0 animate-pulse text-blue-600 dark:text-blue-400" />
+                        <span className="truncate font-medium">
+                          {m.watchtower.liveActivityBanner(
+                            snapshot.liveActivity.summary,
+                            snapshot.liveActivity.toolCount,
+                          )}
+                        </span>
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
                         {m.watchtower.auditStreamTitle}

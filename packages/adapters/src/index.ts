@@ -13,6 +13,7 @@ export type {
   PendingGreyZoneEscalation,
   ResolvedSpawnTarget,
   RuntimeInjectedContext,
+  RuntimeStreamEvent,
   RuntimeTurnRequest,
   RuntimeTurnResult,
   SessionDiscoveryPort,
