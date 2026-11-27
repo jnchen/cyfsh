@@ -30,7 +30,7 @@ import {
   resolveDiscoveryService,
 } from "./discovery-bridge.js";
 
-export const CLI_VERSION = "0.3.1";
+export const CLI_VERSION = "0.3.2";
 
 export {
   BuiltinFallbackDiscovery,

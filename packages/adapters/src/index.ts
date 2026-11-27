@@ -1,4 +1,4 @@
-export const ADAPTERS_VERSION = "0.3.1";
+export const ADAPTERS_VERSION = "0.3.2";
 
 export type {
   AcpPermissionCheckInput,
