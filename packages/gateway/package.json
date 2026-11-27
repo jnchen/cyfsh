@@ -5,7 +5,7 @@
   "homepage": "https://cyf.sh",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cyfsh/cyf.git",
+    "url": "git+https://github.com/jnchen/cyfsh.git",
     "directory": "packages/gateway"
   },
   "license": "MIT",

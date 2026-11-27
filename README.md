@@ -158,8 +158,8 @@ cyf ls --engine claude-code --query 退款       # 按指定引擎与关键词�
 
 ```bash
 # 1. 克隆仓库并进入目录
-git clone https://github.com/cyfsh/cyf.git
-cd cyf
+git clone https://github.com/jnchen/cyfsh.git
+cd cyfsh
 
 # 2. 安装工作区依赖
 pnpm install

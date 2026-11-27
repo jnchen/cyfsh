@@ -135,8 +135,8 @@ To clone the repository, customize CYF locally, or contribute to the codebase, i
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/cyfsh/cyf.git
-cd cyf
+git clone https://github.com/jnchen/cyfsh.git
+cd cyfsh
 
 # 2. Install workspace dependencies
 pnpm install
