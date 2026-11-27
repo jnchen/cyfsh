@@ -2,6 +2,7 @@ import type { DiscoveredSessionDetail } from "@cyfsh/protocol";
 import {
   Broadcast,
   Columns,
+  DeviceMobile,
   ShareNetwork,
   SidebarSimple,
 } from "@phosphor-icons/react";
@@ -25,6 +26,7 @@ export interface OwnerTopbarProps {
   splitPreviewOpen: boolean;
   onToggleSplitPreview: () => void;
   onOpenShareModal: () => void;
+  onOpenSelfRemoteModal: () => void;
   onOpenWatchtower: () => void;
 }
 
@@ -40,6 +42,7 @@ export function OwnerTopbar({
   splitPreviewOpen,
   onToggleSplitPreview,
   onOpenShareModal,
+  onOpenSelfRemoteModal,
   onOpenWatchtower,
 }: OwnerTopbarProps) {
   const { m } = useI18n();
@@ -144,6 +147,16 @@ export function OwnerTopbar({
             </span>
           </button>
         )}
+
+        <button
+          type="button"
+          disabled={!session}
+          onClick={onOpenSelfRemoteModal}
+          className="inline-flex h-8.5 items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50/70 px-3 text-xs font-medium text-blue-700 transition-all hover:bg-blue-100/80 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap active:scale-[0.98] sm:px-3.5 dark:border-blue-500/40 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-900/50"
+        >
+          <DeviceMobile size={15} weight="bold" />
+          <span>{m.topbar.remoteSelfBtn}</span>
+        </button>
 
         <button
           type="button"

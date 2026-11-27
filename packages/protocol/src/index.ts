@@ -167,8 +167,15 @@ export type ContextMode = z.infer<typeof ContextModeSchema>;
 export const PermissionTierSchema = z.enum([
   "TIER_1_DISCUSS_AND_DRAFT",
   "TIER_2_WORKTREE_SANDBOX",
+  "TIER_3_SELF_OWNER",
 ]);
 export type PermissionTier = z.infer<typeof PermissionTierSchema>;
+
+export const ShareAudienceSchema = z.enum([
+  "TEAMMATE",
+  "SELF_REMOTE",
+]);
+export type ShareAudience = z.infer<typeof ShareAudienceSchema>;
 
 export const ShareStatusSchema = z.enum([
   "ACTIVE",
@@ -191,14 +198,15 @@ export const CreateShareRequestSchema = z.object({
   discoveredSessionId: z.string().min(1),
   topic: z.string().min(2).max(160),
   hostDisplayName: z.string().min(1).max(64),
+  audience: ShareAudienceSchema.default("TEAMMATE"),
   contextMode: ContextModeSchema,
   selectedMessageIds: z.array(z.string()).default([]),
   approvedCapsule: z.string().max(12000).default(""),
   hideToolPayloads: z.boolean().default(true),
   permissionTier: PermissionTierSchema.default("TIER_1_DISCUSS_AND_DRAFT"),
   passcode: z.string().max(32).optional(),
-  maxTurns: z.number().int().min(1).max(100).default(20),
-  ttlMinutes: z.number().int().min(5).max(1440).default(120),
+  maxTurns: z.number().int().min(1).max(500).default(20),
+  ttlMinutes: z.number().int().min(5).max(10080).default(120),
   ownerApprovalOnGreyZone: z.boolean().default(true),
 });
 export type CreateShareRequest = z.infer<typeof CreateShareRequestSchema>;
@@ -211,6 +219,7 @@ export interface ShareRecord {
   workspacePath: string;
   topic: string;
   hostDisplayName: string;
+  audience?: ShareAudience;
   contextMode: ContextMode;
   permissionTier: PermissionTier;
   hideToolPayloads: boolean;
@@ -266,6 +275,7 @@ export interface GuestBootstrapView {
   shareId: string;
   topic: string;
   hostDisplayName: string;
+  audience?: ShareAudience;
   engine: AgentEngineId;
   workspaceName: string;
   contextMode: ContextMode;

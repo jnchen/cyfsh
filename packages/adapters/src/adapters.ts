@@ -1083,8 +1083,10 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
     fs.writeFileSync(systemEnvelopeFile, systemPromptPayload, "utf8");
 
     const usesNativeFork = context.contextMode === "MODE_C_FULL_FORK";
-    const allowedTools =
-      context.permissionTier === "TIER_2_WORKTREE_SANDBOX"
+    const isSelfOwner = context.permissionTier === "TIER_3_SELF_OWNER";
+    const allowedTools = isSelfOwner
+      ? "Read,Glob,Grep,Edit,Write,Bash"
+      : context.permissionTier === "TIER_2_WORKTREE_SANDBOX"
         ? "Read,Glob,Grep,Edit,Write"
         : "Read,Glob,Grep";
 
@@ -1094,7 +1096,7 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
       "stream-json",
       "--verbose",
       "--max-turns",
-      safeWs.workspaceExists ? "10" : "2",
+      safeWs.workspaceExists ? (isSelfOwner ? "20" : "10") : "2",
       "--strict-mcp-config",
       "--mcp-config",
       bundle.emptyMcpConfigPath,
@@ -1103,7 +1105,7 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
       `--tools=${safeWs.workspaceExists ? allowedTools : ""}`,
       ...(safeWs.workspaceExists ? [`--allowedTools=${allowedTools}`] : []),
       "--permission-mode",
-      "dontAsk",
+      isSelfOwner ? "acceptEdits" : "dontAsk",
       "--append-system-prompt-file",
       systemEnvelopeFile,
     ];
@@ -1114,8 +1116,9 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
       cliArgs.push("--no-session-persistence");
     }
 
+    const turnLabel = isSelfOwner ? `Owner (${request.guestName})` : `Colleague (${request.guestName})`;
     const turnInput = usesNativeFork
-      ? `[Colleague (${request.guestName})]:\n${request.prompt}`
+      ? `[${turnLabel}]:\n${request.prompt}`
       : buildConversationTurnPayload(request);
 
     const childEnv = this.buildBaseEnv(context, bundle.guardScriptPath);
@@ -1347,12 +1350,14 @@ export class CodexAdapter extends BaseEngineAdapter {
 
     const systemPromptPayload = buildRuntimeSystemEnvelope(context);
     const usesNativeFork = context.contextMode === "MODE_C_FULL_FORK";
+    const isSelfOwner = context.permissionTier === "TIER_3_SELF_OWNER";
+    const codexSandboxMode = isSelfOwner ? "workspace-write" : "read-only";
     const lastMsgFile = path.join(
       artifactsDir,
       `codex-last-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.txt`,
     );
 
-    // Strip private MCP servers via `-c mcp_servers={}` and enforce OS read-only sandbox + ephemeral non-persistence
+    // Strip private MCP servers via `-c mcp_servers={}` and enforce OS sandbox + ephemeral non-persistence
     const cliArgs: string[] = usesNativeFork
       ? [
           "-c",
@@ -1362,7 +1367,7 @@ export class CodexAdapter extends BaseEngineAdapter {
           "-c",
           'model_reasoning_effort="medium"',
           "-c",
-          'sandbox_mode="read-only"',
+          `sandbox_mode="${codexSandboxMode}"`,
           "exec",
           "fork",
           context.rawSessionId,
@@ -1384,7 +1389,7 @@ export class CodexAdapter extends BaseEngineAdapter {
           "--json",
           "--ephemeral",
           "--sandbox",
-          "read-only",
+          codexSandboxMode,
           "--skip-git-repo-check",
           "-C",
           safeWs.cwd,
@@ -1589,12 +1594,16 @@ export class OpenCodeAdapter extends BaseEngineAdapter {
       cliArgs.push(fullPrompt);
     }
 
+    const isSelfOwner = context.permissionTier === "TIER_3_SELF_OWNER";
     const strictReadOnlyConfig = JSON.stringify({
       mcp: {},
       permission: {
-        bash: "deny",
-        edit: context.permissionTier === "TIER_2_WORKTREE_SANDBOX" ? "allow" : "deny",
-        webfetch: "deny",
+        bash: isSelfOwner ? "allow" : "deny",
+        edit:
+          isSelfOwner || context.permissionTier === "TIER_2_WORKTREE_SANDBOX"
+            ? "allow"
+            : "deny",
+        webfetch: isSelfOwner ? "allow" : "deny",
       },
     });
 
@@ -1836,8 +1845,10 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
     fs.writeFileSync(systemEnvelopeFile, systemPromptPayload, "utf8");
 
     const usesNativeFork = context.contextMode === "MODE_C_FULL_FORK";
-    const allowedTools =
-      context.permissionTier === "TIER_2_WORKTREE_SANDBOX"
+    const isSelfOwner = context.permissionTier === "TIER_3_SELF_OWNER";
+    const allowedTools = isSelfOwner
+      ? "Read,Glob,Grep,Edit,Write,Bash"
+      : context.permissionTier === "TIER_2_WORKTREE_SANDBOX"
         ? "Read,Glob,Grep,Edit,Write"
         : "Read,Glob,Grep";
 
@@ -1859,7 +1870,7 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
       "stream-json",
       "--verbose",
       "--max-turns",
-      safeWs.workspaceExists ? "10" : "2",
+      safeWs.workspaceExists ? (isSelfOwner ? "20" : "10") : "2",
       "--strict-mcp-config",
       "--mcp-config",
       bundle.emptyMcpConfigPath,
@@ -1869,13 +1880,14 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
       `--tools=${safeWs.workspaceExists ? allowedTools : ""}`,
       ...(safeWs.workspaceExists ? [`--allowedTools=${allowedTools}`] : []),
       "--permission-mode",
-      "dontAsk",
+      isSelfOwner ? "acceptEdits" : "dontAsk",
       ...promptFlagArgs,
       ...(usesNativeFork ? ["--resume", context.rawSessionId, "--fork-session"] : []),
     ];
 
+    const turnLabel = isSelfOwner ? `Owner (${request.guestName})` : `Colleague (${request.guestName})`;
     const turnInput = usesNativeFork
-      ? `[Colleague (${request.guestName})]:\n${request.prompt}`
+      ? `[${turnLabel}]:\n${request.prompt}`
       : buildConversationTurnPayload(request);
 
     const childEnv = this.buildBaseEnv(context, bundle.guardScriptPath);

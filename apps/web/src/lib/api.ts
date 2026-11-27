@@ -106,8 +106,38 @@ export interface DiscoveryOverviewResult {
   engines: EngineHealthStatus[];
   sessions: DiscoveredSession[];
   offlineFallback: boolean;
+  remoteRestricted?: boolean;
   elapsedMs?: number;
   fromCache?: boolean;
+}
+
+export interface OwnerNetworkInfo {
+  publicBaseUrl?: string;
+  bindHostname?: string;
+  port?: number;
+  lanUrls: string[];
+}
+
+export async function fetchOwnerNetworkInfo(): Promise<OwnerNetworkInfo> {
+  try {
+    const raw = await requestJson<unknown>("/api/owner/network-info");
+    if (isObjectRecord(raw)) {
+      return {
+        publicBaseUrl:
+          typeof raw.publicBaseUrl === "string" && raw.publicBaseUrl.trim().length > 0
+            ? raw.publicBaseUrl.trim()
+            : undefined,
+        bindHostname: typeof raw.bindHostname === "string" ? raw.bindHostname : undefined,
+        port: typeof raw.port === "number" ? raw.port : undefined,
+        lanUrls: Array.isArray(raw.lanUrls)
+          ? raw.lanUrls.filter((u): u is string => typeof u === "string")
+          : [],
+      };
+    }
+  } catch {
+    // Ignore in offline demo mode
+  }
+  return { lanUrls: [] };
 }
 
 export async function streamDiscoveryOverview(
@@ -215,6 +245,14 @@ export async function fetchDiscoveryOverview(rescan = false): Promise<DiscoveryO
       }
     } catch (discErr) {
       if (discErr instanceof GatewayUnreachableError) throw discErr;
+      if (discErr instanceof ApiHttpError && discErr.status === 403) {
+        return {
+          engines: [],
+          sessions: [],
+          offlineFallback: false,
+          remoteRestricted: true,
+        };
+      }
       const rawSessionsResp = await requestJson<unknown>(`/api/owner/sessions${query}`);
       if (Array.isArray(rawSessionsResp)) {
         sessions = rawSessionsResp as DiscoveredSession[];
@@ -290,7 +328,7 @@ export async function fetchOwnerShares(): Promise<ShareRecord[]> {
     if (err instanceof GatewayUnreachableError) {
       return offlineSandbox.listShares();
     }
-    if (err instanceof ApiHttpError && err.status === 404) {
+    if (err instanceof ApiHttpError && (err.status === 404 || err.status === 403)) {
       return [];
     }
     throw err;
@@ -479,6 +517,7 @@ export async function mergeOwnerShare(
 export interface GuestSharePublicMeta {
   topic?: string;
   hostDisplayName?: string;
+  audience?: ShareRecord["audience"];
   workspaceName?: string;
   contextMode?: ShareRecord["contextMode"];
   requirePasscode?: boolean;
@@ -495,6 +534,10 @@ function parseGuestMetaObject(target: Record<string, unknown>): GuestSharePublic
     topic: typeof target.topic === "string" ? target.topic : undefined,
     hostDisplayName:
       typeof target.hostDisplayName === "string" ? target.hostDisplayName : undefined,
+    audience:
+      target.audience === "SELF_REMOTE" || target.audience === "TEAMMATE"
+        ? target.audience
+        : undefined,
     workspaceName: typeof target.workspaceName === "string" ? target.workspaceName : undefined,
     contextMode:
       typeof target.contextMode === "string"

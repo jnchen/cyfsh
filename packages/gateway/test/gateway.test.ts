@@ -693,4 +693,87 @@ describe("@cyfsh/gateway — Zero-Trust Share Lifecycle & Security Guarantees", 
     expect(sseText).toContain("event: complete");
     expect(sseText).toContain("claude-sess-alpha");
   });
+
+  it("supports SELF_REMOTE + TIER_3_SELF_OWNER full-control mode while isolating /api/owner/* over public tunnels", async () => {
+    const { gw } = setupGateway();
+
+    // 1. Remote tunnel requests (X-Forwarded-For from public IP) MUST be blocked on /api/owner/* with 403
+    const remoteDiscoveryRes = await gw.app.request("/api/owner/discovery", {
+      headers: { "X-Forwarded-For": "203.0.113.42" },
+    });
+    expect(remoteDiscoveryRes.status).toBe(403);
+
+    // 2. Localhost owner creates a SELF_REMOTE share with TIER_3_SELF_OWNER
+    const createRes = await gw.app.request("/api/owner/shares", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        discoveredSessionId: "claude-sess-alpha",
+        topic: "手机端远程操控本地 Agent",
+        hostDisplayName: "陈工",
+        audience: "SELF_REMOTE",
+        contextMode: "MODE_C_FULL_FORK",
+        permissionTier: "TIER_3_SELF_OWNER",
+        hideToolPayloads: false,
+        ownerApprovalOnGreyZone: false,
+        maxTurns: 150,
+        ttlMinutes: 720,
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as CreateShareResponse;
+    expect(created.share.audience).toBe("SELF_REMOTE");
+    expect(created.share.permissionTier).toBe("TIER_3_SELF_OWNER");
+    expect(created.share.maxTurns).toBe(150);
+
+    // 3. Remote device over public tunnel CAN access /api/guest/shares/:id/meta & /auth & /messages!
+    const metaRes = await gw.app.request(
+      `/api/guest/shares/${created.share.shareId}/meta`,
+      { headers: { "X-Forwarded-For": "203.0.113.42" } },
+    );
+    expect(metaRes.status).toBe(200);
+    const metaJson = (await metaRes.json()) as { audience?: string; permissionTier?: string };
+    expect(metaJson.audience).toBe("SELF_REMOTE");
+    expect(metaJson.permissionTier).toBe("TIER_3_SELF_OWNER");
+
+    const authRes = await gw.app.request(
+      `/api/guest/shares/${created.share.shareId}/auth`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "203.0.113.42",
+        },
+        body: JSON.stringify({
+          secret: created.ephemeralSecret,
+          guestName: "陈工",
+        }),
+      },
+    );
+    expect(authRes.status).toBe(200);
+    const authData = (await authRes.json()) as GuestAuthResponse;
+    expect(authData.bootstrap.audience).toBe("SELF_REMOTE");
+    expect(authData.bootstrap.seedMessages.length).toBeGreaterThan(0);
+
+    // 4. Running `pnpm test` in TIER_3_SELF_OWNER does NOT deadlock in AWAITING_APPROVAL!
+    const msgRes = await gw.app.request(
+      `/api/guest/shares/${created.share.shareId}/messages`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "203.0.113.42",
+          Authorization: `Bearer ${authData.guestToken}`,
+        },
+        body: JSON.stringify({
+          content: "帮我改完逻辑后直接运行测试 pnpm test 验证一下",
+        }),
+      },
+    );
+    expect(msgRes.status).toBe(200);
+    const msgBody = (await msgRes.json()) as GuestMessageResponse;
+    expect(msgBody.shareStatus).toBe("ACTIVE");
+    expect(msgBody.pendingApproval).toBeUndefined();
+    expect(msgBody.reply.blockedByGuard).toBeFalsy();
+  });
 });

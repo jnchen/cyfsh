@@ -65,7 +65,8 @@ cyf status                                     # Show daemon status, PID, uptime
 cyf logs -f                                    # View or live-tail background daemon logs (~/.cyf/cyf.log)
 cyf restart                                    # Gracefully restart the background daemon
 cyf stop                                       # Gracefully stop the background daemon
-cyf start --host 0.0.0.0 --port 4780           # Bind background daemon to LAN interface for teammates
+cyf start --host 0.0.0.0 --port 4780           # Bind background daemon to LAN/Tailscale interface
+cyf start --public-url https://agent.mydomain  # Pre-configure tunnel/public URL for remote links
 cyf start --foreground                         # Run in foreground mode (for containers or debugging)
 cyf doctor                                     # Inspect local installation & session storage across all 5 engines
 cyf ls --engine claude-code --query webhook    # Filter discovered local sessions by engine and keyword
@@ -81,8 +82,8 @@ After running `npx cyfsh` (or `cyf start`), open **`http://127.0.0.1:4780`** in 
 
 ### Step 2: Select a Session & Create a Share Link
 1. Pick any auto-discovered session in the left sidebar (**Claude Code**, **Codex**, **OpenCode**, **Dsh**, or **CodeBuddy**).
-2. Click **Share with Teammate** in the top right and choose what your teammate can see (**Hide History** by default, **Selected Messages Only**, or **Full Conversation**; optional passcode, turn cap, and context brief are tucked neatly under **More options**).
-3. Click **Create Share Link** and send the generated `/s/<shareId>#<secret>` link to your teammate (or click **Preview Teammate View** to test side-by-side).
+2. Choose **Share with Teammate** (zero-trust colleague alignment with **Hide History**, **Selected Messages Only**, or **Full Conversation**) OR click **Remote Self** to wrap your local Coding Agent in a full-featured mobile/remote Web UI (**Owner Full Control** with read/edit/test access, instant auto-join, public/tunnel URL rewriting, and automatic localhost isolation on Owner Studio).
+3. Click **Create Share Link** and open `/s/<shareId>#<secret>` on your colleague's browser or your own phone.
    > **Sharing across machines**: On the same LAN, start with `cyf start --host 0.0.0.0 --port 4780` and share your LAN IP URL. For remote teammates without VPN, run `cloudflared tunnel --url http://127.0.0.1:4780` (or `tailscale funnel 4780`) — the `#secret` fragment stays client-side and never hits proxy access logs.
 
 ### Step 3: Colleague Chats Directly ("Chat Yourself")

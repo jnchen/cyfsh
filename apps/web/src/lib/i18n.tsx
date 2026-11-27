@@ -31,6 +31,7 @@ export interface UiMessages {
     localSandbox: string;
     localSandboxTitle: string;
     shareBtn: string;
+    remoteSelfBtn: string;
     activeSharesBtn: (count: number) => string;
     splitGuestPortal: string;
     closeSplitPortal: string;
@@ -41,6 +42,10 @@ export interface UiMessages {
     pickingBanner: (count: number) => string;
     finishPickingBtn: string;
     cancelPickingBtn: string;
+    remoteGuardTitle: string;
+    remoteGuardDesc: string;
+    remoteLinkPlaceholder: string;
+    remoteOpenBtn: string;
   };
   explorer: {
     ariaLabel: string;
@@ -81,10 +86,20 @@ export interface UiMessages {
     sensitiveStripped: string;
   };
   mint: {
+    tabTeammate: string;
+    tabSelfRemote: string;
     modalTitle: string;
     modalSubtitle: string;
+    selfModalTitle: string;
+    selfModalSubtitle: string;
     readyTitle: string;
     readySubtitle: string;
+    selfReadyTitle: string;
+    selfReadySubtitle: string;
+    selfPresetSummary: string;
+    publicUrlLabel: string;
+    publicUrlPlaceholder: string;
+    publicUrlHint: string;
     modeHeading: string;
     pickMessagesAction: string;
     pickedCount: (count: number) => string;
@@ -104,8 +119,10 @@ export interface UiMessages {
     passcodePlaceholder: string;
     mintingBtn: string;
     mintBtn: string;
+    selfMintBtn: string;
     openAuditBtn: string;
     previewColleagueBtn: string;
+    previewSelfBtn: string;
     errSelectSession: string;
     errTopicShort: string;
     errHostRequired: string;
@@ -192,6 +209,10 @@ export interface UiMessages {
     youFallback: string;
     colleagueFallback: string;
     agentLabel: string;
+    selfRemoteBadge: string;
+    selfPasscodeTitle: string;
+    selfPasscodeDesc: string;
+    selfUnlockBtn: string;
     generatingAria: string;
     thinkingStatus: (elapsedSec: number) => string;
     executedToolsSummary: (count: number) => string;
@@ -221,6 +242,7 @@ const MESSAGES_ZH: UiMessages = {
     localSandbox: "演示模式",
     localSandboxTitle: "未连接本地网关，当前展示内置示例数据",
     shareBtn: "分享给同事",
+    remoteSelfBtn: "发给自己",
     activeSharesBtn: (count) => `正在分享 (${count})`,
     splitGuestPortal: "分屏看同事端",
     closeSplitPortal: "收起分屏",
@@ -231,6 +253,10 @@ const MESSAGES_ZH: UiMessages = {
     pickingBanner: (count) => `请在对话中勾选要给同事看的记录（已选 ${count} 条）`,
     finishPickingBtn: "选好了，生成链接",
     cancelPickingBtn: "取消",
+    remoteGuardTitle: "主控台已受本机隔离保护",
+    remoteGuardDesc: "外网/穿透环境禁止直接浏览本机全部会话列表。请在下方粘贴你生成的 `/s/...` 专属链接进入会话：",
+    remoteLinkPlaceholder: "粘贴完整分享链接或 /s/shr_xxx#口令…",
+    remoteOpenBtn: "进入会话",
   },
   explorer: {
     ariaLabel: "本地会话列表",
@@ -271,10 +297,20 @@ const MESSAGES_ZH: UiMessages = {
     sensitiveStripped: "敏感信息已隐藏",
   },
   mint: {
+    tabTeammate: "分享给同事",
+    tabSelfRemote: "发给自己（远程操控）",
     modalTitle: "分享会话给同事",
     modalSubtitle: "生成临时网页链接，让同事直接跟你的 AI 聊需求，聊完随时关停。",
+    selfModalTitle: "发给自己（远程 Web 操控 Agent）",
+    selfModalSubtitle: "配合内网穿透（frp / cloudflared / Tailscale）或公网 IP，在手机或异地网页直接续聊并操控本地 Agent。",
     readyTitle: "分享链接已生成",
     readySubtitle: "复制下方链接发给同事，对方无需安装任何软件，点开网页就能聊。",
+    selfReadyTitle: "远程操控链接已就绪",
+    selfReadySubtitle: "将下方链接发到手机或异地浏览器，点开即可免填姓名直接操控当前 Agent，用完可随时关停。",
+    selfPresetSummary: "已自动开启：保留完整对话记忆 + 本人全权限（可读写代码与执行测试命令）+ 打开即连。",
+    publicUrlLabel: "外网 / 内网穿透地址（手机或异地访问时填写）",
+    publicUrlPlaceholder: "如 https://agent.example.com 或 100.64.0.8:4780（留空用当前地址）",
+    publicUrlHint: "反向代理穿透（cloudflared / frp / ngrok 指向 127.0.0.1:4780）可直接用；局域网/Tailscale 直连请执行 cyf restart --host 0.0.0.0。外网自动隔离主控台，仅开放此加密会话。",
     modeHeading: "同事打开后能看到什么？",
     pickMessagesAction: "去对话里勾选消息",
     pickedCount: (count) => `已选 ${count} 条`,
@@ -287,15 +323,17 @@ const MESSAGES_ZH: UiMessages = {
     capsuleLabel: "给 AI 的背景交底（同事看不见原文，AI 会参考）",
     resetCapsule: "恢复默认摘要",
     capsulePlaceholder: "填写当前需求背景或希望 AI 帮同事解答的重点…",
-    tierHeading: "同事操作权限",
+    tierHeading: "操作权限",
     maxTurnsLabel: "最多聊几轮",
     ttlLabel: "有效时长(分钟)",
     passcodeLabel: "访问密码",
-    passcodePlaceholder: "不填则免密",
+    passcodePlaceholder: "公网穿透建议设置密码",
     mintingBtn: "正在生成链接…",
     mintBtn: "生成分享链接",
+    selfMintBtn: "生成我的远程操控链接",
     openAuditBtn: "查看实时记录",
     previewColleagueBtn: "预览同事视角",
+    previewSelfBtn: "分屏预览远程端",
     errSelectSession: "请先选择一个会话",
     errTopicShort: "请填写简短的讨论主题",
     errHostRequired: "请填写你的名字",
@@ -383,6 +421,10 @@ const MESSAGES_ZH: UiMessages = {
     youFallback: "我",
     colleagueFallback: "同事",
     agentLabel: "AI 助手",
+    selfRemoteBadge: "本人远程主控",
+    selfPasscodeTitle: "验证密码进入远程 Agent 会话",
+    selfPasscodeDesc: "当前链接已开启本人远程读写与命令执行权限，请输入访问密码继续。",
+    selfUnlockBtn: "解锁进入会话",
     generatingAria: "AI 正在思考回复",
     thinkingStatus: (elapsedSec) =>
       elapsedSec < 4
@@ -415,6 +457,7 @@ const MESSAGES_EN: UiMessages = {
     localSandbox: "Demo Mode",
     localSandboxTitle: "Local gateway not detected, showing built-in demo sessions",
     shareBtn: "Share with Teammate",
+    remoteSelfBtn: "Remote Self",
     activeSharesBtn: (count) => `Sharing (${count})`,
     splitGuestPortal: "Split Preview",
     closeSplitPortal: "Close Split",
@@ -425,6 +468,10 @@ const MESSAGES_EN: UiMessages = {
     pickingBanner: (count) => `${count} message${count === 1 ? "" : "s"} selected`,
     finishPickingBtn: "Done, Create Link",
     cancelPickingBtn: "Cancel",
+    remoteGuardTitle: "Owner Studio Restricted to Localhost",
+    remoteGuardDesc: "Full session browsing is blocked over remote tunnels. Paste your `/s/...` session link below to enter directly:",
+    remoteLinkPlaceholder: "Paste full share URL or /s/shr_xxx#secret…",
+    remoteOpenBtn: "Open Session",
   },
   explorer: {
     ariaLabel: "Local Sessions",
@@ -466,11 +513,25 @@ const MESSAGES_EN: UiMessages = {
     sensitiveStripped: "Redacted",
   },
   mint: {
+    tabTeammate: "For Teammate",
+    tabSelfRemote: "For Myself (Remote)",
     modalTitle: "Share with Teammate",
     modalSubtitle:
       "Chat Yourself: stop playing human middleman with your AI. Create a temporary link and close it anytime.",
+    selfModalTitle: "Send to Myself (Remote Agent Web UI)",
+    selfModalSubtitle:
+      "Pair with Cloudflare Tunnel, frp, Tailscale, or a public IP to control your local Agent from your phone or remote browser.",
     readyTitle: "Share Link Ready",
     readySubtitle: "Send this link to your teammate. Opens right in the browser with zero install.",
+    selfReadyTitle: "Remote Control Link Ready",
+    selfReadySubtitle:
+      "Open this link on your phone or remote browser to continue driving your Agent directly. Revoke anytime.",
+    selfPresetSummary:
+      "Auto-configured: Full conversation history + Owner full access (read/edit/commands) + instant auto-join.",
+    publicUrlLabel: "Public / Tunnel Base URL (optional, for remote devices)",
+    publicUrlPlaceholder: "e.g. https://agent.example.com or 100.64.0.8:4780",
+    publicUrlHint:
+      "Works directly with cloudflared/frp reverse proxies to 127.0.0.1:4780, or run cyf restart --host 0.0.0.0 for LAN/Tailscale IP access. Owner Studio stays protected.",
     modeHeading: "What can your teammate see?",
     pickMessagesAction: "Pick messages in chat",
     pickedCount: (count) => `${count} selected`,
@@ -483,15 +544,17 @@ const MESSAGES_EN: UiMessages = {
     capsuleLabel: "Background Brief for AI (hidden from teammate)",
     resetCapsule: "Reset brief",
     capsulePlaceholder: "Key context or constraints you want AI to keep in mind…",
-    tierHeading: "Teammate Permissions",
+    tierHeading: "Permissions",
     maxTurnsLabel: "Max Turns",
     ttlLabel: "Expires (min)",
     passcodeLabel: "Passcode",
-    passcodePlaceholder: "Optional",
+    passcodePlaceholder: "Recommended for public tunnels",
     mintingBtn: "Creating link…",
     mintBtn: "Create Share Link",
+    selfMintBtn: "Create My Remote Link",
     openAuditBtn: "View Live Activity",
     previewColleagueBtn: "Preview Teammate View",
+    previewSelfBtn: "Split Remote Preview",
     errSelectSession: "Select a session first.",
     errTopicShort: "Please enter a short topic.",
     errHostRequired: "Please enter your name.",
@@ -579,6 +642,10 @@ const MESSAGES_EN: UiMessages = {
     youFallback: "Me",
     colleagueFallback: "Teammate",
     agentLabel: "AI Assistant",
+    selfRemoteBadge: "Owner Remote",
+    selfPasscodeTitle: "Unlock Remote Agent Session",
+    selfPasscodeDesc: "Owner read/write & command access is enabled for this session. Enter your passcode to continue.",
+    selfUnlockBtn: "Unlock Session",
     generatingAria: "AI is replying",
     thinkingStatus: (elapsedSec) =>
       elapsedSec < 4

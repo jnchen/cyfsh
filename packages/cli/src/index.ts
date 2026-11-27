@@ -90,8 +90,8 @@ function printHelp(io: CliIoStreams): void {
   io.stdout(`CYF v${CLI_VERSION} — Chat Yourself: stop playing human middleman with your AI`);
   io.stdout("");
   io.stdout("Usage:");
-  io.stdout("  npx cyfsh [start] [--port 4780] [--host 127.0.0.1]        Start CYF in background & release terminal");
-  io.stdout("  cyf start [--port 4780] [--host 127.0.0.1] [--foreground] Start background service (or -f for foreground)");
+  io.stdout("  npx cyfsh [start] [--port 4780] [--host 127.0.0.1] [--public-url <url>]  Start CYF in background");
+  io.stdout("  cyf start [--port 4780] [--host 0.0.0.0] [--public-url <url>] [-f]       Start background or foreground service");
   io.stdout("  cyf status [--json]                                       Show running status, PID, URL & active shares");
   io.stdout("  cyf stop                                                  Gracefully stop the background CYF service");
   io.stdout("  cyf restart [--port 4780] [--host 127.0.0.1]              Restart the background CYF service");
@@ -259,11 +259,18 @@ export async function runListSessionsCommand(
 function parseServerLaunchFlags(
   rest: readonly string[],
   stateDir: string,
-  fallback?: Partial<{ port: number; hostname: string; dbPath: string; staticWebDir?: string }>,
+  fallback?: Partial<{
+    port: number;
+    hostname: string;
+    publicBaseUrl?: string;
+    dbPath: string;
+    staticWebDir?: string;
+  }>,
 ): {
   ok: true;
   port: number;
   hostname: string;
+  publicBaseUrl?: string;
   dbPath: string;
   staticWebDir?: string;
 } | {
@@ -286,6 +293,12 @@ function parseServerLaunchFlags(
     fallback?.hostname ??
     "127.0.0.1";
 
+  const rawPublicUrl =
+    readFlagValue(rest, "--public-url") ??
+    process.env["CYF_PUBLIC_URL"] ??
+    fallback?.publicBaseUrl;
+  const publicBaseUrl = rawPublicUrl ? rawPublicUrl.trim().replace(/\/+$/, "") : undefined;
+
   const dbPath =
     readFlagValue(rest, "--db") ??
     process.env["CYF_DB_PATH"] ??
@@ -301,6 +314,7 @@ function parseServerLaunchFlags(
     ok: true,
     port,
     hostname,
+    ...(publicBaseUrl ? { publicBaseUrl } : {}),
     dbPath,
     staticWebDir,
   };
@@ -412,6 +426,7 @@ export async function runCli(
         discovery,
         port: flags.port,
         hostname: flags.hostname,
+        publicBaseUrl: flags.publicBaseUrl,
         dbPath: flags.dbPath,
         staticWebDir: flags.staticWebDir,
       });

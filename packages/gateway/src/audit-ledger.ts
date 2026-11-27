@@ -8,6 +8,7 @@ import {
   ContextModeSchema,
   MergeResolutionSchema,
   PermissionTierSchema,
+  ShareAudienceSchema,
   ShareStatusSchema,
   type AuditEvent,
   type AuditEventType,
@@ -136,6 +137,7 @@ export class AuditLedger {
         workspace_path TEXT NOT NULL,
         topic TEXT NOT NULL,
         host_display_name TEXT NOT NULL,
+        audience TEXT NOT NULL DEFAULT 'TEAMMATE',
         context_mode TEXT NOT NULL,
         permission_tier TEXT NOT NULL,
         hide_tool_payloads INTEGER NOT NULL,
@@ -218,6 +220,12 @@ export class AuditLedger {
     if (!cols.some((c) => readString(c, "name") === "executed_tools_json")) {
       this.db.exec(`ALTER TABLE guest_messages ADD COLUMN executed_tools_json TEXT`);
     }
+    const shareCols = this.db
+      .prepare(`PRAGMA table_info(shares)`)
+      .all() as Record<string, unknown>[];
+    if (!shareCols.some((c) => readString(c, "name") === "audience")) {
+      this.db.exec(`ALTER TABLE shares ADD COLUMN audience TEXT NOT NULL DEFAULT 'TEAMMATE'`);
+    }
   }
 
   /**
@@ -236,7 +244,7 @@ export class AuditLedger {
     const stmt = this.db.prepare(`
       INSERT INTO shares (
         share_id, discovered_session_id, raw_session_id, engine,
-        workspace_name, workspace_path, topic, host_display_name,
+        workspace_name, workspace_path, topic, host_display_name, audience,
         context_mode, permission_tier, hide_tool_payloads, require_passcode,
         owner_approval_on_grey_zone, status, max_turns, used_turns,
         created_at, expires_at, revoked_at, merge_resolution,
@@ -244,7 +252,7 @@ export class AuditLedger {
         seed_messages_json, runtime_seed_messages_json, suggested_prompts_json,
         owner_whispers_json, draft_diff_preview
       ) VALUES (
-        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
     `);
@@ -258,6 +266,7 @@ export class AuditLedger {
       record.workspacePath,
       record.topic,
       record.hostDisplayName,
+      record.audience ?? "TEAMMATE",
       record.contextMode,
       record.permissionTier,
       record.hideToolPayloads ? 1 : 0,
@@ -294,6 +303,12 @@ export class AuditLedger {
       ? MergeResolutionSchema.parse(rawMerge)
       : undefined;
 
+    const rawAudience = readOptionalString(row, "audience");
+    const parsedAudience = rawAudience
+      ? ShareAudienceSchema.safeParse(rawAudience)
+      : null;
+    const audience = parsedAudience?.success ? parsedAudience.data : "TEAMMATE";
+
     const record: ShareRecord = {
       shareId: readString(row, "share_id"),
       discoveredSessionId: readString(row, "discovered_session_id"),
@@ -302,6 +317,7 @@ export class AuditLedger {
       workspacePath: readString(row, "workspace_path"),
       topic: readString(row, "topic"),
       hostDisplayName: readString(row, "host_display_name"),
+      audience,
       contextMode,
       permissionTier,
       hideToolPayloads: readBoolean(row, "hide_tool_payloads"),

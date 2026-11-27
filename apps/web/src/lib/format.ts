@@ -185,6 +185,13 @@ export const PERMISSION_TIER_META: Record<PermissionTier, PermissionTierMeta> = 
     summary: "Runs in a separate Git worktree; sensitive commands require your live approval.",
     guardTag: "Approval gated",
   },
+  TIER_3_SELF_OWNER: {
+    tier: "TIER_3_SELF_OWNER",
+    code: "OWNER",
+    title: "Owner Full Control (Remote Self)",
+    summary: "Full workspace read, edit, and test/command execution for your own remote browser.",
+    guardTag: "Owner full access",
+  },
 };
 
 const PERMISSION_TIER_META_ZH: Record<PermissionTier, PermissionTierMeta> = {
@@ -201,6 +208,13 @@ const PERMISSION_TIER_META_ZH: Record<PermissionTier, PermissionTierMeta> = {
     title: "允许沙箱试跑（需我审批）",
     summary: "在隔离目录运行，涉及运行测试等操作需经过你点击同意。",
     guardTag: "需主人审批",
+  },
+  TIER_3_SELF_OWNER: {
+    tier: "TIER_3_SELF_OWNER",
+    code: "主控",
+    title: "本人远程全权限（读写代码 + 命令）",
+    summary: "完整开放当前项目代码读写与构建测试命令，无需回电脑前点审批。",
+    guardTag: "本人全权限",
   },
 };
 
@@ -454,12 +468,71 @@ export function clearGuestSessionAuth(shareId: string): void {
   }
 }
 
+const PUBLIC_ORIGIN_STORAGE_KEY = "cyf:public-base-url";
+
+export function normalizeCustomOriginInput(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const u = new URL(trimmed);
+      return `${u.protocol}//${u.host}${u.pathname === "/" ? "" : u.pathname.replace(/\/+$/, "")}`;
+    } catch {
+      return trimmed;
+    }
+  }
+  const isIpOrLocal = /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\])(?::\d+)?$/i.test(
+    trimmed,
+  );
+  const withScheme = `${isIpOrLocal ? "http" : "https"}://${trimmed}`;
+  try {
+    const u = new URL(withScheme);
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return withScheme;
+  }
+}
+
+export function loadSavedPublicOrigin(): string {
+  try {
+    return window.localStorage.getItem(PUBLIC_ORIGIN_STORAGE_KEY)?.trim() ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function savePublicOrigin(raw: string): void {
+  try {
+    const trimmed = raw.trim();
+    if (trimmed) {
+      window.localStorage.setItem(PUBLIC_ORIGIN_STORAGE_KEY, trimmed);
+    } else {
+      window.localStorage.removeItem(PUBLIC_ORIGIN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function rewriteShareUrlOrigin(shareUrl: string, customOrigin?: string): string {
+  const normalizedOrigin = customOrigin ? normalizeCustomOriginInput(customOrigin) : "";
+  if (!normalizedOrigin) return shareUrl;
+  try {
+    const parsed = new URL(shareUrl, window.location.origin);
+    return `${normalizedOrigin}${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return shareUrl;
+  }
+}
+
 export function buildFullShareUrl(
   shareId: string,
   shareUrlPath?: string,
   ephemeralSecret?: string,
+  customOrigin?: string,
 ): string {
-  const origin = window.location.origin;
+  const origin =
+    (customOrigin ? normalizeCustomOriginInput(customOrigin) : "") || window.location.origin;
   const basePath =
     shareUrlPath && shareUrlPath.startsWith("/")
       ? shareUrlPath.split("#")[0] ?? `/s/${encodeURIComponent(shareId)}`

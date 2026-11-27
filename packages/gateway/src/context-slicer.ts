@@ -156,6 +156,9 @@ export function sliceSessionContext(
     }
 
     case "MODE_C_FULL_FORK": {
+      const isSelfRemote =
+        request.audience === "SELF_REMOTE" ||
+        request.permissionTier === "TIER_3_SELF_OWNER";
       const forkMessages: GuestSeedMessage[] = [];
       for (const msg of session.messages) {
         const sanitized = toSanitizedSeedMessage(msg, request.hideToolPayloads);
@@ -166,26 +169,42 @@ export function sliceSessionContext(
 
       const brief =
         sanitizedCapsuleInput ||
-        fallbackCapsule ||
-        (isZh
-          ? `同组联调独立分支（敏感工具输出隐藏：${request.hideToolPayloads ? "已开启" : "已关闭"}）`
-          : `Isolated branch session (sensitive tool output redaction: ${request.hideToolPayloads ? "enabled" : "disabled"})`);
+        (isSelfRemote
+          ? isZh
+            ? `本人远程主控模式（完整会话记忆 + 工作区读写与命令权限已就绪）`
+            : `Owner Remote Control active (full session memory + workspace read/write/command access)`
+          : fallbackCapsule ||
+            (isZh
+              ? `同组联调独立分支（敏感工具输出隐藏：${request.hideToolPayloads ? "已开启" : "已关闭"}）`
+              : `Isolated branch session (sensitive tool output redaction: ${request.hideToolPayloads ? "enabled" : "disabled"})`));
       return {
         guestSeedMessages: forkMessages,
         publicBriefSummary: brief,
         runtimeApprovedCapsule: brief,
         runtimeSeedMessages: forkMessages,
-        suggestedPrompts: isZh
-          ? [
-              `结合前面的排查记录，帮我分析当前模块可能的并发边界`,
-              `如果按这个思路改，能不能跑一下 npm test 验证回归情况？`,
-              `总结一下联调结论，方便合并回主会话`,
-            ]
-          : [
-              `Based on prior debugging turns, check potential race conditions here`,
-              `Can we run npm test in the sandbox to verify regression coverage?`,
-              `Summarize our debugging findings to merge back into the main thread`,
-            ],
+        suggestedPrompts: isSelfRemote
+          ? isZh
+            ? [
+                `帮我看一下当前工程未完成的改动与待办进展`,
+                `接着刚才的讨论继续实现，改完后跑一下测试验证`,
+                `汇总一下本次远程修改涉及的文件清单`,
+              ]
+            : [
+                `Check current workspace status and unfinished tasks`,
+                `Continue implementing from where we left off and run tests`,
+                `Summarize all files modified during this remote session`,
+              ]
+          : isZh
+            ? [
+                `结合前面的排查记录，帮我分析当前模块可能的并发边界`,
+                `如果按这个思路改，能不能跑一下 npm test 验证回归情况？`,
+                `总结一下联调结论，方便合并回主会话`,
+              ]
+            : [
+                `Based on prior debugging turns, check potential race conditions here`,
+                `Can we run npm test in the sandbox to verify regression coverage?`,
+                `Summarize our debugging findings to merge back into the main thread`,
+              ],
       };
     }
 

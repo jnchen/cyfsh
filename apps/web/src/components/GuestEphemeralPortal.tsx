@@ -161,10 +161,27 @@ export function GuestEphemeralPortal({
     bottomRef.current?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth" });
   }, [bootstrap?.guestMessages.length, sending, reduceMotion]);
 
+  const isSelfRemote =
+    publicMeta?.audience === "SELF_REMOTE" ||
+    publicMeta?.permissionTier === "TIER_3_SELF_OWNER" ||
+    bootstrap?.audience === "SELF_REMOTE" ||
+    bootstrap?.permissionTier === "TIER_3_SELF_OWNER";
+
+  useEffect(() => {
+    if (
+      bootstrap?.audience === "SELF_REMOTE" ||
+      bootstrap?.permissionTier === "TIER_3_SELF_OWNER"
+    ) {
+      setSeedExpanded(true);
+    }
+  }, [bootstrap?.audience, bootstrap?.permissionTier]);
+
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
-    const cleanName = guestName.trim();
+    const cleanName = isSelfRemote
+      ? (guestName.trim() || publicMeta?.hostDisplayName || "Owner")
+      : guestName.trim();
     const cleanSecret = secret.trim();
 
     if (!cleanName) {
@@ -213,8 +230,18 @@ export function GuestEphemeralPortal({
   useEffect(() => {
     if (autoJoinAttemptedRef.current || guestToken || sessionRevoked) return;
     const params = new URLSearchParams(window.location.search);
-    if (params.get("join") !== "1") return;
-    const cleanName = guestName.trim();
+    const explicitAutoJoin = params.get("join") === "1";
+    const selfPasswordlessAutoJoin =
+      Boolean(publicMeta) &&
+      (publicMeta?.audience === "SELF_REMOTE" ||
+        publicMeta?.permissionTier === "TIER_3_SELF_OWNER") &&
+      !publicMeta?.requirePasscode;
+
+    if (!explicitAutoJoin && !selfPasswordlessAutoJoin) return;
+
+    const cleanName = selfPasswordlessAutoJoin
+      ? (guestName.trim() || publicMeta?.hostDisplayName || "Owner")
+      : guestName.trim();
     const cleanSecret = secret.trim();
     if (!cleanName || cleanSecret.length < 8) return;
 
@@ -235,7 +262,7 @@ export function GuestEphemeralPortal({
       .finally(() => {
         setJoining(false);
       });
-  }, [guestName, guestToken, secret, sessionRevoked, shareId]);
+  }, [guestName, guestToken, publicMeta, secret, sessionRevoked, shareId]);
 
   const submitMessage = async (contentText: string) => {
     const clean = contentText.trim();
@@ -419,34 +446,40 @@ export function GuestEphemeralPortal({
             </div>
 
             <h1 className="mt-4 text-lg font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
-              {publicMeta?.topic ?? m.guest.defaultTopic}
+              {isSelfRemote
+                ? m.guest.selfPasscodeTitle
+                : (publicMeta?.topic ?? m.guest.defaultTopic)}
             </h1>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-500 dark:text-zinc-400">
-              {publicMeta?.hostDisplayName
-                ? m.guest.invitedBy(publicMeta.hostDisplayName)
-                : m.guest.verifyInviteDesc}
+              {isSelfRemote
+                ? m.guest.selfPasscodeDesc
+                : publicMeta?.hostDisplayName
+                  ? m.guest.invitedBy(publicMeta.hostDisplayName)
+                  : m.guest.verifyInviteDesc}
             </p>
 
             <form onSubmit={(e) => void handleJoin(e)} className="mt-5 space-y-3.5">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="guest-name-input"
-                  className="block text-xs font-medium text-slate-700 dark:text-zinc-300"
-                >
-                  {m.guest.yourNameLabel}
-                </label>
-                <input
-                  id="guest-name-input"
-                  type="text"
-                  required
-                  autoFocus={!embedded}
-                  maxLength={48}
-                  value={guestName}
-                  onChange={(e) => setGuestName(e.target.value)}
-                  placeholder={m.guest.yourNamePlaceholder}
-                  className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/15 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
-                />
-              </div>
+              {!isSelfRemote && (
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="guest-name-input"
+                    className="block text-xs font-medium text-slate-700 dark:text-zinc-300"
+                  >
+                    {m.guest.yourNameLabel}
+                  </label>
+                  <input
+                    id="guest-name-input"
+                    type="text"
+                    required
+                    autoFocus={!embedded}
+                    maxLength={48}
+                    value={guestName}
+                    onChange={(e) => setGuestName(e.target.value)}
+                    placeholder={m.guest.yourNamePlaceholder}
+                    className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/15 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+                  />
+                </div>
+              )}
 
               {requirePasscode && (
                 <div className="space-y-1.5">
@@ -507,7 +540,13 @@ export function GuestEphemeralPortal({
                 disabled={joining}
                 className="flex h-11 w-full items-center justify-center rounded-xl bg-blue-600 px-4 text-sm font-medium text-white shadow-xs transition-all hover:bg-blue-700 disabled:opacity-50 active:scale-[0.99]"
               >
-                <span>{joining ? m.guest.verifyingBtn : m.guest.joinBtn}</span>
+                <span>
+                  {joining
+                    ? m.guest.verifyingBtn
+                    : isSelfRemote
+                      ? m.guest.selfUnlockBtn
+                      : m.guest.joinBtn}
+                </span>
               </button>
             </form>
           </motion.div>
@@ -524,6 +563,11 @@ export function GuestEphemeralPortal({
 
   const headerRightMeta = (
     <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-400">
+      {isSelfRemote && (
+        <span className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-medium text-blue-700 dark:border-blue-500/40 dark:bg-blue-950/60 dark:text-blue-300">
+          {m.guest.selfRemoteBadge}
+        </span>
+      )}
       <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium dark:bg-zinc-900">
         {m.guest.turnsCount(bootstrap.usedTurns, bootstrap.maxTurns)}
       </span>
@@ -615,9 +659,9 @@ export function GuestEphemeralPortal({
                           </span>
                           <time>{formatClockTime(seed.timestamp)}</time>
                         </div>
-                        <p className="mt-1.5 leading-relaxed text-slate-700 whitespace-pre-wrap dark:text-zinc-300">
-                          {seed.content}
-                        </p>
+                        <div className="mt-1.5 min-w-0 text-slate-700 dark:text-zinc-300">
+                          <MarkdownRenderer compact content={seed.content} />
+                        </div>
                       </div>
                     ))}
                   </div>

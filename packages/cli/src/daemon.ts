@@ -13,6 +13,7 @@ export interface DaemonStateRecord {
   hostname: string;
   url: string;
   probeUrl: string;
+  publicBaseUrl?: string;
   dbPath: string;
   staticWebDir?: string;
   logPath: string;
@@ -340,6 +341,7 @@ function resolveWorkerEntryScript(): { execArgs: string[] } {
 export interface StartDaemonOptions {
   port: number;
   hostname: string;
+  publicBaseUrl?: string;
   dbPath: string;
   staticWebDir?: string;
   stateDir: string;
@@ -390,6 +392,9 @@ export async function startDaemonBackground(
   if (options.staticWebDir) {
     workerCliArgs.push("--static-dir", options.staticWebDir);
   }
+  if (options.publicBaseUrl) {
+    workerCliArgs.push("--public-url", options.publicBaseUrl);
+  }
 
   const logFd = fs.openSync(logPath, "a");
   let childExitedCode: number | null = null;
@@ -429,6 +434,9 @@ export async function startDaemonBackground(
       if (health.healthy) {
         io.stdout(`✓ CYF v${options.version} started in background (PID ${state.pid})`);
         io.stdout(`  Web Studio : ${state.url}`);
+        if (state.publicBaseUrl) {
+          io.stdout(`  Public URL : ${state.publicBaseUrl}`);
+        }
         io.stdout(`  Log File   : ${state.logPath}`);
         io.stdout(`  Manage     : cyf status | cyf logs | cyf restart | cyf stop`);
         return 0;
@@ -490,6 +498,7 @@ export async function runDaemonWorker(
       discovery: options.discovery,
       port: options.port,
       hostname: options.hostname,
+      publicBaseUrl: options.publicBaseUrl,
       dbPath: options.dbPath,
       staticWebDir: options.staticWebDir,
       daemonControl: {
@@ -512,6 +521,7 @@ export async function runDaemonWorker(
       hostname: started.hostname,
       url: displayUrl,
       probeUrl,
+      ...(options.publicBaseUrl ? { publicBaseUrl: options.publicBaseUrl } : {}),
       dbPath: options.dbPath,
       ...(options.staticWebDir ? { staticWebDir: options.staticWebDir } : {}),
       logPath,
@@ -617,6 +627,9 @@ export async function runStatusCommand(
   io.stdout(`● CYF Status : RUNNING (v${health.version ?? state.version})`);
   io.stdout(`  PID        : ${state.pid} (uptime ${uptime})`);
   io.stdout(`  Web Studio : ${state.url}`);
+  if (state.publicBaseUrl) {
+    io.stdout(`  Public URL : ${state.publicBaseUrl}`);
+  }
   if (shareStats) {
     io.stdout(
       `  Shares     : ${shareStats.active} active / ${shareStats.total} total`,

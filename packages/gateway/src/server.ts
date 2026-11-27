@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { serve, type ServerType } from "@hono/node-server";
 import { Hono, type Context } from "hono";
@@ -63,6 +64,10 @@ export interface CYFGatewayOptions {
   adapterOptions?: RuntimeAdapterOptions;
   signingKey?: string;
   staticWebDir?: string;
+  publicBaseUrl?: string;
+  ownerToken?: string;
+  bindHostname?: string;
+  boundPort?: number;
   daemonControl?: DaemonControlConfig;
 }
 
@@ -108,6 +113,67 @@ function isExpired(expiresAtIso: string): boolean {
   return Number.isNaN(ts) || Date.now() > ts;
 }
 
+function isLoopbackAddress(addr: string | undefined): boolean {
+  if (!addr) return true;
+  const trimmed = addr.trim().toLowerCase();
+  return (
+    trimmed === "127.0.0.1" ||
+    trimmed === "::1" ||
+    trimmed === "::ffff:127.0.0.1" ||
+    trimmed === "localhost"
+  );
+}
+
+function isRemoteOrProxiedRequest(c: Context): boolean {
+  // Check reverse-proxy tunnel headers (frp, cloudflared, ngrok, nginx, Tailscale Funnel)
+  for (const hdr of ["cf-connecting-ip", "x-forwarded-for", "x-real-ip"]) {
+    const val = c.req.header(hdr);
+    if (val && val.trim().length > 0) {
+      const firstIp = val.split(",")[0]?.trim();
+      if (firstIp && !isLoopbackAddress(firstIp)) {
+        return true;
+      }
+    }
+  }
+  const forwarded = c.req.header("forwarded");
+  if (forwarded && /for=(?!127\.0\.0\.1|"?\[?::1\]?"?)/i.test(forwarded)) {
+    return true;
+  }
+
+  const envObj = c.env as
+    | { incoming?: { socket?: { remoteAddress?: string } } }
+    | undefined;
+  const socketAddr = envObj?.incoming?.socket?.remoteAddress;
+  if (socketAddr && !isLoopbackAddress(socketAddr)) {
+    return true;
+  }
+  return false;
+}
+
+function listLocalLanUrls(port: number): string[] {
+  if (!port || port <= 0) return [];
+  const tailscaleUrls: string[] = [];
+  const lanUrls: string[] = [];
+  try {
+    const nets = os.networkInterfaces();
+    for (const entries of Object.values(nets)) {
+      if (!entries) continue;
+      for (const net of entries) {
+        if (net.internal || net.family !== "IPv4") continue;
+        const url = `http://${net.address}:${port}`;
+        if (net.address.startsWith("100.")) {
+          tailscaleUrls.push(url);
+        } else {
+          lanUrls.push(url);
+        }
+      }
+    }
+  } catch {
+    // Ignore interface query failures
+  }
+  return [...tailscaleUrls, ...lanUrls];
+}
+
 function buildGuestBootstrapView(
   stored: StoredShareInternal,
   guestMessages: GuestTurnMessage[],
@@ -118,6 +184,7 @@ function buildGuestBootstrapView(
     shareId: record.shareId,
     topic: record.topic,
     hostDisplayName: record.hostDisplayName,
+    audience: record.audience ?? "TEAMMATE",
     engine: record.engine,
     workspaceName: record.workspaceName,
     contextMode: record.contextMode,
@@ -393,6 +460,64 @@ export function createCYFGateway(
     });
   }
 
+  // Guard Owner Studio APIs against remote tunnel / non-loopback exposure unless explicit ownerToken matches
+  const configuredOwnerToken = (
+    options.ownerToken ??
+    process.env["CYF_OWNER_TOKEN"] ??
+    ""
+  ).trim();
+  const configuredOwnerTokenHash = configuredOwnerToken
+    ? sha256Hex(configuredOwnerToken)
+    : null;
+
+  app.use("/api/owner/*", async (c, next) => {
+    if (c.req.path === "/api/owner/daemon/shutdown") {
+      return next();
+    }
+    if (!isRemoteOrProxiedRequest(c)) {
+      return next();
+    }
+    if (configuredOwnerTokenHash) {
+      const provided =
+        extractBearerToken(c) ??
+        c.req.header("x-cyf-owner-token") ??
+        c.req.header("X-CYF-Owner-Token") ??
+        "";
+      if (
+        provided &&
+        timingSafeEqualHex(sha256Hex(provided), configuredOwnerTokenHash)
+      ) {
+        return next();
+      }
+    }
+    return c.json(
+      {
+        error:
+          "Owner Studio is restricted to localhost when accessed through a remote tunnel or public IP. Open your /s/<shareId>#<secret> link directly.",
+        code: "REMOTE_OWNER_RESTRICTED",
+      },
+      403,
+    );
+  });
+
+  app.get("/api/owner/network-info", (c) => {
+    const publicBaseUrl = (
+      options.publicBaseUrl ??
+      process.env["CYF_PUBLIC_URL"] ??
+      ""
+    )
+      .trim()
+      .replace(/\/+$/, "");
+    const bindHostname = options.bindHostname ?? "127.0.0.1";
+    const port = options.boundPort ?? 4780;
+    return c.json({
+      publicBaseUrl: publicBaseUrl || undefined,
+      bindHostname,
+      port,
+      lanUrls: listLocalLanUrls(port),
+    });
+  });
+
   // 2. Owner Discovery Endpoints (with incremental cache & live SSE scan progress)
   app.get("/api/owner/engines", async (c) => {
     const refresh = c.req.query("refresh") === "1";
@@ -608,6 +733,7 @@ export function createCYFGateway(
       workspacePath: sourceSession.workspacePath,
       topic: req.topic,
       hostDisplayName: req.hostDisplayName,
+      audience: req.audience,
       contextMode: req.contextMode,
       permissionTier: req.permissionTier,
       hideToolPayloads: req.hideToolPayloads,
@@ -1066,6 +1192,7 @@ export function createCYFGateway(
       shareId: record.shareId,
       topic: record.topic,
       hostDisplayName: record.hostDisplayName,
+      audience: record.audience ?? "TEAMMATE",
       engine: record.engine,
       workspaceName: record.workspaceName,
       contextMode: record.contextMode,
@@ -1109,6 +1236,7 @@ export function createCYFGateway(
       shareId: record.shareId,
       topic: record.topic,
       hostDisplayName: record.hostDisplayName,
+      audience: record.audience ?? "TEAMMATE",
       engine: record.engine,
       workspaceName: record.workspaceName,
       contextMode: record.contextMode,
@@ -1605,9 +1733,16 @@ export function createCYFGateway(
 export async function startCyfGatewayServer(
   options: CYFServerOptions,
 ): Promise<StartedCYFServer> {
-  const gateway = createCYFGateway(options);
   const hostname = options.hostname ?? "127.0.0.1";
   const requestedPort = options.port ?? 4780;
+  let boundPortRef = requestedPort;
+  const gateway = createCYFGateway({
+    ...options,
+    bindHostname: hostname,
+    get boundPort() {
+      return boundPortRef;
+    },
+  });
 
   return new Promise<StartedCYFServer>((resolve, reject) => {
     let settled = false;
@@ -1618,6 +1753,7 @@ export async function startCyfGatewayServer(
         port: requestedPort,
       },
       (info) => {
+        boundPortRef = info.port;
         settled = true;
         resolve({
           ...gateway,

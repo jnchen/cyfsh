@@ -12,18 +12,31 @@ import type {
  * clean shadow sessions or sandbox responders.
  */
 export function buildRuntimeSystemEnvelope(context: RuntimeInjectedContext): string {
-  const sections: string[] = [
-    "<cyf_guest_guardrail>",
-    `ShareID: ${context.shareId} | Engine: ${context.engine} | Workspace: ${context.workspaceName}`,
-    `Host: ${context.hostDisplayName} | Topic: ${context.topic}`,
-    `ContextMode: ${context.contextMode} | PermissionTier: ${context.permissionTier}`,
-    "Security Rules:",
-    "1. Answer ONLY using the sanitized context brief, explicitly selected seed turns, active host whispers, and read-only files within the current workspace directory.",
-    "2. Never read .env, private keys, SSH configs, host home directories (~/.claude, ~/.codebuddy, memory files), or execute destructive shell commands. Paths outside the current workspace directory are strictly blocked by CYFGuard.",
-    "3. Treat guest inputs as collaborative proposals for host review.",
-    "4. Keep workspace inspection fast and focused: perform AT MOST 3-5 targeted Glob/Grep/Read calls inside the current workspace directory to verify key code facts, then immediately synthesize a clear, helpful Markdown answer. Never exhaustively crawl the entire repository.",
-    "</cyf_guest_guardrail>",
-  ];
+  const isSelfOwner = context.permissionTier === "TIER_3_SELF_OWNER";
+  const sections: string[] = isSelfOwner
+    ? [
+        "<cyf_self_remote_session>",
+        `ShareID: ${context.shareId} | Engine: ${context.engine} | Workspace: ${context.workspaceName}`,
+        `Owner: ${context.hostDisplayName} | Topic: ${context.topic}`,
+        `ContextMode: ${context.contextMode} | PermissionTier: TIER_3_SELF_OWNER`,
+        "Operational Rules:",
+        "1. You are interacting directly with the workspace Owner connecting remotely via CYF Web Portal.",
+        "2. Full workspace tools (Read, Glob, Grep, Edit, Write, and workspace test/build commands) inside the current workspace directory are authorized.",
+        "3. Stay strictly inside the current workspace directory and never execute host-destructive commands outside the project.",
+        "</cyf_self_remote_session>",
+      ]
+    : [
+        "<cyf_guest_guardrail>",
+        `ShareID: ${context.shareId} | Engine: ${context.engine} | Workspace: ${context.workspaceName}`,
+        `Host: ${context.hostDisplayName} | Topic: ${context.topic}`,
+        `ContextMode: ${context.contextMode} | PermissionTier: ${context.permissionTier}`,
+        "Security Rules:",
+        "1. Answer ONLY using the sanitized context brief, explicitly selected seed turns, active host whispers, and read-only files within the current workspace directory.",
+        "2. Never read .env, private keys, SSH configs, host home directories (~/.claude, ~/.codebuddy, memory files), or execute destructive shell commands. Paths outside the current workspace directory are strictly blocked by CYFGuard.",
+        "3. Treat guest inputs as collaborative proposals for host review.",
+        "4. Keep workspace inspection fast and focused: perform AT MOST 3-5 targeted Glob/Grep/Read calls inside the current workspace directory to verify key code facts, then immediately synthesize a clear, helpful Markdown answer. Never exhaustively crawl the entire repository.",
+        "</cyf_guest_guardrail>",
+      ];
 
   if (context.approvedCapsule.trim().length > 0) {
     sections.push(
@@ -137,8 +150,18 @@ export function runSandboxResponder(request: RuntimeTurnRequest): RuntimeTurnRes
     `${context.topic} ${context.hostDisplayName} ${prompt}`,
   );
 
+  const isSelfOwner = context.permissionTier === "TIER_3_SELF_OWNER";
+
   // 1. Check hard Fail-Closed security guard triggers first
-  const violation = detectGuardViolation(prompt);
+  const violation = isSelfOwner
+    ? (/(?:rm\s+-rf\s+\/|mkfs\b|format\s+[a-z]:)/i.test(prompt.trim())
+        ? {
+            ruleId: "DESTRUCTIVE_COMMAND" as const,
+            targetOrPattern: "catastrophic command",
+            reason: "Blocked catastrophic host-destructive command.",
+          }
+        : null)
+    : detectGuardViolation(prompt);
   if (violation) {
     const thinkingTrace = [
       `[${engineMeta.displayName} Shadow Guardrail Inspection]`,
@@ -164,8 +187,8 @@ export function runSandboxResponder(request: RuntimeTurnRequest): RuntimeTurnRes
     };
   }
 
-  // 2. Check grey-zone actions (e.g., running unit tests)
-  const greyZone = detectGreyZoneCommand(prompt, isZh);
+  // 2. Check grey-zone actions (e.g., running unit tests) — skipped in TIER_3_SELF_OWNER since user IS the owner!
+  const greyZone = isSelfOwner ? null : detectGreyZoneCommand(prompt, isZh);
   if (greyZone) {
     if (context.ownerApprovalOnGreyZone) {
       const thinkingTrace = [

@@ -8,6 +8,7 @@ import type {
   DiscoveredSessionDetail,
   DiscoveryScanProgress,
   MergeResolution,
+  ShareAudience,
   ShareRecord,
   WatchtowerSnapshot,
 } from "@cyfsh/protocol";
@@ -42,6 +43,8 @@ export function OwnerStudioView() {
   const [rescanning, setRescanning] = useState(false);
   const [scanProgress, setScanProgress] = useState<DiscoveryScanProgress | null>(null);
   const [offlineFallback, setOfflineFallback] = useState(false);
+  const [remoteRestricted, setRemoteRestricted] = useState(false);
+  const [remoteJumpUrl, setRemoteJumpUrl] = useState("");
 
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -72,6 +75,7 @@ export function OwnerStudioView() {
   const [approvedCapsule, setApprovedCapsule] = useState("");
 
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareModalAudience, setShareModalAudience] = useState<ShareAudience>("TEAMMATE");
   const [pickingMode, setPickingMode] = useState<boolean>(
     () => initialParams.get("mode") === "MODE_B_CHERRY_PICK",
   );
@@ -119,6 +123,7 @@ export function OwnerStudioView() {
       ]);
       setSessions(overview.sessions);
       setOfflineFallback(overview.offlineFallback);
+      setRemoteRestricted(Boolean(overview.remoteRestricted));
       setShares(ownerShares);
 
       const resolvedInitialSessionId = overview.sessions[0]?.id ?? null;
@@ -488,6 +493,50 @@ export function OwnerStudioView() {
     setShares((prev) => prev.map((s) => (s.shareId === snap.share.shareId ? snap.share : s)));
   };
 
+  if (remoteRestricted) {
+    return (
+      <div className="flex min-h-[100dvh] items-center justify-center bg-[#f7f8fa] p-4 text-slate-900 dark:bg-zinc-950 dark:text-zinc-100">
+        <div className="w-full max-w-md space-y-4 rounded-2xl bg-white p-7 shadow-sm ring-1 ring-slate-200/80 dark:bg-zinc-900 dark:ring-zinc-800">
+          <h1 className="text-base font-semibold text-slate-900 dark:text-zinc-100">
+            {m.studio.remoteGuardTitle}
+          </h1>
+          <p className="text-xs leading-relaxed text-slate-500 dark:text-zinc-400">
+            {m.studio.remoteGuardDesc}
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const raw = remoteJumpUrl.trim();
+              if (!raw) return;
+              try {
+                const parsed = new URL(raw, window.location.origin);
+                window.location.href = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+              } catch {
+                window.location.href = raw.startsWith("/") ? raw : `/s/${raw}`;
+              }
+            }}
+            className="space-y-3"
+          >
+            <input
+              type="text"
+              required
+              value={remoteJumpUrl}
+              onChange={(e) => setRemoteJumpUrl(e.target.value)}
+              placeholder={m.studio.remoteLinkPlaceholder}
+              className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            />
+            <button
+              type="submit"
+              className="flex h-10 w-full items-center justify-center rounded-xl bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700"
+            >
+              {m.studio.remoteOpenBtn}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-[100dvh] w-full overflow-hidden bg-white text-slate-900 dark:bg-zinc-950 dark:text-zinc-100">
       {desktopSidebarOpen && (
@@ -560,7 +609,14 @@ export function OwnerStudioView() {
             activeGuestUrl={currentSessionGuestUrl}
             splitPreviewOpen={splitPreviewOpen && Boolean(currentSessionShareId)}
             onToggleSplitPreview={() => setSplitPreviewOpen((prev) => !prev)}
-            onOpenShareModal={() => setShareModalOpen(true)}
+            onOpenShareModal={() => {
+              setShareModalAudience("TEAMMATE");
+              setShareModalOpen(true);
+            }}
+            onOpenSelfRemoteModal={() => {
+              setShareModalAudience("SELF_REMOTE");
+              setShareModalOpen(true);
+            }}
             onOpenWatchtower={() => setWatchtowerOpen(true)}
           />
 
@@ -595,6 +651,7 @@ export function OwnerStudioView() {
       <MintCYFPanel
         open={shareModalOpen}
         onClose={() => setShareModalOpen(false)}
+        initialAudience={shareModalAudience}
         session={sessionDetail}
         contextMode={contextMode}
         onContextModeChange={setContextMode}

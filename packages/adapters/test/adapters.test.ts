@@ -409,5 +409,63 @@ describe("@cyfsh/adapters — Real Fail-Closed Hook Execution & Sandbox Triggers
     expect(parsedOk.hitMaxTurns).toBe(false);
     expect(parsedOk.reply).toContain("## 检查结论");
     expect(parsedOk.thinking).toBe("Checked repo.");
+
+    // Verify TIER_3_SELF_OWNER allows workspace Write & Bash while still blocking path traversal & catastrophic commands
+    const selfWs = createTempWorkspace();
+    const selfGuardDir = path.join(selfWs, ".guard-self");
+    const selfBundle = buildGuardArtifactBundle(
+      selfGuardDir,
+      {
+        shareId: "shr_self_001",
+        workspacePath: selfWs,
+        permissionTier: "TIER_3_SELF_OWNER",
+      },
+      true,
+    );
+    const runSelfHook = (stdinText: string) =>
+      spawnSync(process.execPath, [selfBundle.guardScriptPath], {
+        input: stdinText,
+        encoding: "utf8",
+      });
+
+    expect(
+      runSelfHook(
+        JSON.stringify({
+          hook_event_name: "PreToolUse",
+          tool_name: "Write",
+          tool_input: { file_path: "docs/prd.md" },
+        }),
+      ).status,
+    ).toBe(0);
+
+    expect(
+      runSelfHook(
+        JSON.stringify({
+          hook_event_name: "PreToolUse",
+          tool_name: "Bash",
+          tool_input: { command: "pnpm test" },
+        }),
+      ).status,
+    ).toBe(0);
+
+    // Path traversal outside workspace & `rm -rf /` remain blocked even in TIER_3_SELF_OWNER
+    expect(
+      runSelfHook(
+        JSON.stringify({
+          hook_event_name: "PreToolUse",
+          tool_name: "Write",
+          tool_input: { file_path: "../../outside.txt" },
+        }),
+      ).status,
+    ).toBe(2);
+    expect(
+      runSelfHook(
+        JSON.stringify({
+          hook_event_name: "PreToolUse",
+          tool_name: "Bash",
+          tool_input: { command: "rm -rf /" },
+        }),
+      ).status,
+    ).toBe(2);
   });
 });
