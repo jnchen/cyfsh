@@ -606,7 +606,13 @@ export function GuestEphemeralPortal({
       {renderMinimalHeader(bootstrap.topic, undefined, headerRightMeta)}
 
       <main className="flex-1 overflow-x-hidden overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-3xl flex-col space-y-6 px-4 pt-6 pb-8 sm:px-6">
+        <div
+          className={`mx-auto flex w-full flex-col space-y-6 px-4 pt-6 pb-8 sm:px-6 ${
+            embedded
+              ? "max-w-none"
+              : "max-w-4xl lg:max-w-[min(90%,1240px)] 2xl:max-w-[min(86%,1440px)]"
+          }`}
+        >
           {isBlindOrClean ? (
             <section className="max-w-full overflow-hidden rounded-2xl bg-[#f7f8fa] p-5 dark:bg-zinc-900/80">
               <div className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
@@ -833,7 +839,13 @@ export function GuestEphemeralPortal({
 
       {!isClosed && (
         <footer className="shrink-0 bg-gradient-to-t from-white via-white to-white/0 px-4 pt-2 pb-4 sm:px-6 dark:from-zinc-950 dark:via-zinc-950 dark:to-zinc-950/0">
-          <div className="mx-auto max-w-3xl space-y-2">
+          <div
+            className={`mx-auto w-full space-y-2 ${
+              embedded
+                ? "max-w-none"
+                : "max-w-4xl lg:max-w-[min(90%,1240px)] 2xl:max-w-[min(86%,1440px)]"
+            }`}
+          >
             {sendError && (
               <div
                 role="alert"

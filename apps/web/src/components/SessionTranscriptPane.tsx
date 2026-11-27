@@ -136,7 +136,7 @@ export const SessionTranscriptPane = memo(function SessionTranscriptPane({
       className="relative z-10 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white dark:bg-zinc-950"
     >
       {loading ? (
-        <div className="mx-auto w-full max-w-3xl space-y-6 px-4 py-8 sm:px-8">
+        <div className="mx-auto w-full max-w-4xl space-y-6 px-4 py-8 sm:px-6 lg:max-w-[min(92%,1280px)] 2xl:max-w-[min(88%,1480px)]">
           <div className="ml-auto h-14 w-2/3 animate-pulse rounded-2xl bg-slate-100 dark:bg-zinc-900" />
           <div className="h-28 w-5/6 animate-pulse rounded-2xl bg-slate-100/80 dark:bg-zinc-900/70" />
           <div className="ml-auto h-12 w-1/2 animate-pulse rounded-2xl bg-slate-100 dark:bg-zinc-900" />
@@ -158,7 +158,7 @@ export const SessionTranscriptPane = memo(function SessionTranscriptPane({
       ) : (
         <>
           <div className="flex-1 overflow-x-hidden overflow-y-auto">
-            <div className="mx-auto w-full max-w-3xl space-y-6 px-4 pt-6 pb-28 sm:px-8">
+            <div className="mx-auto w-full max-w-4xl space-y-6 px-4 pt-6 pb-28 sm:px-6 lg:max-w-[min(92%,1280px)] 2xl:max-w-[min(88%,1480px)]">
               {hiddenEarlierCount > 0 && (
                 <div className="flex justify-center">
                   <button
@@ -280,7 +280,7 @@ export const SessionTranscriptPane = memo(function SessionTranscriptPane({
 
           {pickingMode && (
             <div className="pointer-events-none absolute right-0 bottom-5 left-0 z-20 flex justify-center px-4">
-              <div className="pointer-events-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/90 bg-white/95 px-4 py-3 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95">
+              <div className="pointer-events-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/90 bg-white/95 px-4 py-3 shadow-xl backdrop-blur-md lg:max-w-[min(90%,1080px)] dark:border-zinc-700 dark:bg-zinc-900/95">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700 dark:text-zinc-200">
                   <span className="font-medium">
                     {m.studio.pickingBanner(selectedMessageIds.length)}

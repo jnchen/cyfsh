@@ -651,7 +651,7 @@ export function OwnerStudioView() {
         </div>
 
         {splitPreviewOpen && currentSessionShareId && (
-          <div className="h-[52dvh] shrink-0 border-t border-slate-200 lg:h-full lg:w-[440px] lg:border-t-0 lg:border-l xl:w-[480px] dark:border-zinc-800">
+          <div className="h-[52dvh] shrink-0 border-t border-slate-200 lg:h-full lg:w-[440px] lg:border-t-0 lg:border-l xl:w-[500px] 2xl:w-[580px] dark:border-zinc-800">
             <GuestEphemeralPortal
               shareId={currentSessionShareId}
               initialSecret={
