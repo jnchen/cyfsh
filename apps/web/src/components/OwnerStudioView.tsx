@@ -7,12 +7,10 @@ import type {
   DiscoveredSession,
   DiscoveredSessionDetail,
   DiscoveryScanProgress,
-  EngineHealthStatus,
   MergeResolution,
   ShareRecord,
   WatchtowerSnapshot,
 } from "@cyfsh/protocol";
-import { Broadcast, PlusCircle } from "@phosphor-icons/react";
 import {
   createOwnerShare,
   decidePendingApproval,
@@ -34,24 +32,19 @@ import { OwnerTopbar } from "./OwnerTopbar";
 import { SessionExplorerPane } from "./SessionExplorerPane";
 import { SessionTranscriptPane } from "./SessionTranscriptPane";
 
-type RightDrawerTab = "MINT" | "WATCHTOWER";
-type MobileSectionTab = "EXPLORER" | "TRANSCRIPT" | "CONTROL";
-
 export function OwnerStudioView() {
   const { m } = useI18n();
   const prefersReducedMotion = useReducedMotion();
   const reduceMotion = Boolean(prefersReducedMotion);
 
-  const [engines, setEngines] = useState<EngineHealthStatus[]>([]);
   const [sessions, setSessions] = useState<DiscoveredSession[]>([]);
   const [discoveryLoading, setDiscoveryLoading] = useState(true);
   const [rescanning, setRescanning] = useState(false);
   const [scanProgress, setScanProgress] = useState<DiscoveryScanProgress | null>(null);
-  const [lastScanMeta, setLastScanMeta] = useState<{
-    elapsedMs: number;
-    fromCache: boolean;
-  } | null>(null);
   const [offlineFallback, setOfflineFallback] = useState(false);
+
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   const [selectedEngine, setSelectedEngine] = useState<AgentEngineId | "ALL">("ALL");
   const [searchQuery, setSearchQuery] = useState("");
@@ -69,8 +62,7 @@ export function OwnerStudioView() {
     if (
       modeParam === "MODE_A_BLIND_CAPSULE" ||
       modeParam === "MODE_B_CHERRY_PICK" ||
-      modeParam === "MODE_C_FULL_FORK" ||
-      modeParam === "MODE_D_CLEAN_INTERVIEW"
+      modeParam === "MODE_C_FULL_FORK"
     ) {
       return modeParam;
     }
@@ -79,10 +71,13 @@ export function OwnerStudioView() {
   const [selectedMessageIds, setSelectedMessageIds] = useState<string[]>([]);
   const [approvedCapsule, setApprovedCapsule] = useState("");
 
-  const [rightTab, setRightTab] = useState<RightDrawerTab>(() =>
-    initialParams.get("tab") === "watchtower" ? "WATCHTOWER" : "MINT",
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [pickingMode, setPickingMode] = useState<boolean>(
+    () => initialParams.get("mode") === "MODE_B_CHERRY_PICK",
   );
-  const [mobileSection, setMobileSection] = useState<MobileSectionTab>("EXPLORER");
+  const [watchtowerOpen, setWatchtowerOpen] = useState<boolean>(
+    () => initialParams.get("tab") === "watchtower",
+  );
 
   const [shares, setShares] = useState<ShareRecord[]>([]);
   const [activeShareId, setActiveShareId] = useState<string | null>(null);
@@ -117,15 +112,8 @@ export function OwnerStudioView() {
         }),
         fetchOwnerShares(),
       ]);
-      setEngines(overview.engines);
       setSessions(overview.sessions);
       setOfflineFallback(overview.offlineFallback);
-      if (overview.elapsedMs !== undefined) {
-        setLastScanMeta({
-          elapsedMs: overview.elapsedMs,
-          fromCache: Boolean(overview.fromCache),
-        });
-      }
       setShares(ownerShares);
 
       setSelectedSessionId((prev) => {
@@ -270,8 +258,12 @@ export function OwnerStudioView() {
     return buildFullShareUrl(activeShareId, `/s/${activeShareId}`, activeGuestSecret);
   }, [activeShareId, activeGuestSecret, latestMintedUrl]);
 
-  const handleToggleEngineFromTopbar = (engine: AgentEngineId) => {
-    setSelectedEngine((prev) => (prev === engine ? "ALL" : engine));
+  const handleToggleSidebar = () => {
+    if (window.innerWidth < 1024) {
+      setMobileSidebarOpen((prev) => !prev);
+    } else {
+      setDesktopSidebarOpen((prev) => !prev);
+    }
   };
 
   const handleToggleMessage = (msgId: string) => {
@@ -289,7 +281,7 @@ export function OwnerStudioView() {
     );
   };
 
-  const handleMintShare = async (req: CreateShareRequest) => {
+  const handleMintShare = async (req: CreateShareRequest): Promise<boolean> => {
     setMintError(null);
     setMinting(true);
     try {
@@ -305,12 +297,13 @@ export function OwnerStudioView() {
         ...prev.filter((s) => s.shareId !== created.share.shareId),
       ]);
       setActiveShareId(created.share.shareId);
-      setRightTab("WATCHTOWER");
-      setMobileSection("CONTROL");
+      setPickingMode(false);
       const snap = await fetchWatchtowerSnapshot(created.share.shareId);
       setWatchtowerSnapshot(snap);
+      return true;
     } catch (err) {
       setMintError(err instanceof Error ? err.message : m.studio.mintFailedFallback);
+      return false;
     } finally {
       setMinting(false);
     }
@@ -348,206 +341,108 @@ export function OwnerStudioView() {
   };
 
   return (
-    <div className="flex min-h-[100dvh] flex-col bg-zinc-950 text-zinc-100 lg:h-[100dvh] lg:overflow-hidden">
-      <OwnerTopbar
-        engines={engines}
-        selectedEngine={selectedEngine}
-        onToggleEngine={handleToggleEngineFromTopbar}
-        activeShareCount={activeShareCount}
-        rescanning={rescanning}
-        offlineFallback={offlineFallback}
-        activeGuestUrl={activeGuestUrl}
-        splitPreviewOpen={splitPreviewOpen}
-        onToggleSplitPreview={() => setSplitPreviewOpen((prev) => !prev)}
-        onOpenWatchtowerTab={() => {
-          setRightTab("WATCHTOWER");
-          setMobileSection("CONTROL");
-        }}
-        onRescan={() => void loadDiscoveryAndShares(true)}
-      />
+    <div className="flex h-[100dvh] w-full overflow-hidden bg-white text-slate-900 dark:bg-zinc-950 dark:text-zinc-100">
+      {desktopSidebarOpen && (
+        <div className="hidden h-full w-[276px] shrink-0 lg:block">
+          <SessionExplorerPane
+            sessions={sessions}
+            loading={discoveryLoading}
+            rescanning={rescanning}
+            scanProgress={scanProgress}
+            offlineFallback={offlineFallback}
+            selectedSessionId={selectedSessionId}
+            selectedEngine={selectedEngine}
+            searchQuery={searchQuery}
+            onSelectEngine={setSelectedEngine}
+            onSearchChange={setSearchQuery}
+            onSelectSession={(id) => {
+              setSelectedSessionId(id);
+              setPickingMode(false);
+            }}
+            onRescan={() => void loadDiscoveryAndShares(true)}
+            onCloseSidebar={() => setDesktopSidebarOpen(false)}
+          />
+        </div>
+      )}
 
-      <div className="flex border-b border-zinc-800/80 bg-zinc-900/70 p-1.5 lg:hidden">
-        {(
-          [
-            ["EXPLORER", m.studio.mobileSessions],
-            ["TRANSCRIPT", m.studio.mobileTranscript],
-            ["CONTROL", rightTab === "WATCHTOWER" ? m.studio.mobileWatchtower : m.studio.mobileMint],
-          ] as const
-        ).map(([tabKey, label]) => (
-          <button
-            key={tabKey}
-            type="button"
-            onClick={() => setMobileSection(tabKey)}
-            className={`flex-1 rounded-lg py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-              mobileSection === tabKey
-                ? "bg-emerald-500 text-zinc-950"
-                : "text-zinc-300 hover:text-zinc-100"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        <div
-          className={`min-h-0 flex-1 grid-cols-1 lg:grid ${
-            splitPreviewOpen
-              ? "lg:grid-cols-[270px_minmax(0,1fr)_410px]"
-              : "lg:grid-cols-[310px_minmax(0,1fr)_440px]"
-          }`}
-        >
-          <div
-            className={`min-h-0 ${
-              mobileSection === "EXPLORER" ? "block h-[calc(100dvh-110px)]" : "hidden"
-            } lg:block lg:h-full`}
-          >
-            <SessionExplorerPane
-              sessions={sessions}
-              loading={discoveryLoading}
-              rescanning={rescanning}
-              scanProgress={scanProgress}
-              lastScanMeta={lastScanMeta}
-              selectedSessionId={selectedSessionId}
-              selectedEngine={selectedEngine}
-              searchQuery={searchQuery}
-              onSelectEngine={setSelectedEngine}
-              onSearchChange={setSearchQuery}
-              onSelectSession={(id) => {
-                setSelectedSessionId(id);
-                setMobileSection("TRANSCRIPT");
-              }}
+      <AnimatePresence>
+        {mobileSidebarOpen && (
+          <div className="fixed inset-0 z-40 flex lg:hidden">
+            <motion.div
+              initial={reduceMotion ? false : { opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={reduceMotion ? undefined : { opacity: 0 }}
+              onClick={() => setMobileSidebarOpen(false)}
+              className="fixed inset-0 bg-slate-900/30 backdrop-blur-[1px] dark:bg-black/60"
             />
-          </div>
-
-          <div
-            className={`min-h-0 ${
-              mobileSection === "TRANSCRIPT" ? "block h-[calc(100dvh-110px)]" : "hidden"
-            } lg:block lg:h-full`}
-          >
-            <SessionTranscriptPane
-              session={sessionDetail}
-              loading={detailLoading}
-              contextMode={rightTab === "MINT" ? contextMode : "MODE_A_BLIND_CAPSULE"}
-              selectedMessageIds={selectedMessageIds}
-              onToggleMessage={handleToggleMessage}
-              onSelectAllMessages={handleSelectAllMessages}
-              onClearSelectedMessages={() => setSelectedMessageIds([])}
-            />
-          </div>
-
-          <aside
-            aria-label={m.studio.drawerAria}
-            className={`flex min-h-0 flex-col bg-zinc-900/45 ${
-              mobileSection === "CONTROL" ? "h-[calc(100dvh-110px)]" : "hidden"
-            } lg:flex lg:h-full`}
-          >
-            <div
-              role="tablist"
-              aria-label={m.studio.tablistAria}
-              className="grid shrink-0 grid-cols-2 gap-1.5 border-b border-zinc-800/80 bg-zinc-950/75 p-2"
+            <motion.div
+              initial={reduceMotion ? false : { x: "-100%" }}
+              animate={{ x: 0 }}
+              exit={reduceMotion ? undefined : { x: "-100%" }}
+              transition={{ type: "spring", stiffness: 380, damping: 34 }}
+              className="relative z-10 h-full w-[288px] max-w-[85vw]"
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={rightTab === "MINT"}
-                onClick={() => setRightTab("MINT")}
-                className={`relative flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                  rightTab === "MINT"
-                    ? "bg-emerald-500 text-zinc-950"
-                    : "border border-zinc-800/80 bg-zinc-900/70 text-zinc-300 hover:text-zinc-100"
-                }`}
-              >
-                <PlusCircle size={15} weight="bold" />
-                <span>{m.studio.mintTab}</span>
-              </button>
+              <SessionExplorerPane
+                sessions={sessions}
+                loading={discoveryLoading}
+                rescanning={rescanning}
+                scanProgress={scanProgress}
+                offlineFallback={offlineFallback}
+                selectedSessionId={selectedSessionId}
+                selectedEngine={selectedEngine}
+                searchQuery={searchQuery}
+                onSelectEngine={setSelectedEngine}
+                onSearchChange={setSearchQuery}
+                onSelectSession={(id) => {
+                  setSelectedSessionId(id);
+                  setPickingMode(false);
+                  setMobileSidebarOpen(false);
+                }}
+                onRescan={() => void loadDiscoveryAndShares(true)}
+                onCloseSidebar={() => setMobileSidebarOpen(false)}
+              />
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
-              <button
-                type="button"
-                role="tab"
-                aria-selected={rightTab === "WATCHTOWER"}
-                onClick={() => setRightTab("WATCHTOWER")}
-                className={`relative flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                  rightTab === "WATCHTOWER"
-                    ? "bg-emerald-500 text-zinc-950"
-                    : "border border-zinc-800/80 bg-zinc-900/70 text-zinc-300 hover:text-zinc-100"
-                }`}
-              >
-                <Broadcast size={15} weight="bold" />
-                <span>{m.studio.watchtowerTab}</span>
-                {pendingApprovalCount > 0 ? (
-                  <span className="rounded-full bg-amber-400 px-1.5 py-0.2 font-mono text-[10px] font-bold text-zinc-950">
-                    {pendingApprovalCount}
-                  </span>
-                ) : activeShareCount > 0 ? (
-                  <span
-                    className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] ${
-                      rightTab === "WATCHTOWER"
-                        ? "bg-zinc-950/20 text-zinc-950 font-bold"
-                        : "bg-emerald-500/20 text-emerald-300"
-                    }`}
-                  >
-                    {activeShareCount}
-                  </span>
-                ) : null}
-              </button>
-            </div>
+      <div className="flex min-w-0 flex-1 flex-col lg:flex-row">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <OwnerTopbar
+            session={sessionDetail}
+            sidebarOpen={desktopSidebarOpen}
+            onToggleSidebar={handleToggleSidebar}
+            activeShareCount={activeShareCount}
+            totalShareCount={shares.length}
+            pendingApprovalCount={pendingApprovalCount}
+            offlineFallback={offlineFallback}
+            activeGuestUrl={activeGuestUrl}
+            splitPreviewOpen={splitPreviewOpen}
+            onToggleSplitPreview={() => setSplitPreviewOpen((prev) => !prev)}
+            onOpenShareModal={() => setShareModalOpen(true)}
+            onOpenWatchtower={() => setWatchtowerOpen(true)}
+          />
 
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              <AnimatePresence mode="wait" initial={false}>
-                {rightTab === "MINT" ? (
-                  <motion.div
-                    key="mint-tab"
-                    initial={reduceMotion ? false : { opacity: 0, x: -8 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={reduceMotion ? undefined : { opacity: 0, x: -8 }}
-                    transition={{ type: "spring", stiffness: 380, damping: 32 }}
-                  >
-                    <MintCYFPanel
-                      session={sessionDetail}
-                      contextMode={contextMode}
-                      onContextModeChange={setContextMode}
-                      selectedMessageIds={selectedMessageIds}
-                      approvedCapsule={approvedCapsule}
-                      onApprovedCapsuleChange={setApprovedCapsule}
-                      onResetCapsule={() => setApprovedCapsule(sessionDetail?.suggestedCapsule ?? "")}
-                      minting={minting}
-                      mintError={mintError}
-                      onMintShare={handleMintShare}
-                    />
-                  </motion.div>
-                ) : (
-                  <motion.div
-                    key="watchtower-tab"
-                    initial={reduceMotion ? false : { opacity: 0, x: 8 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={reduceMotion ? undefined : { opacity: 0, x: 8 }}
-                    transition={{ type: "spring", stiffness: 380, damping: 32 }}
-                    className="h-full"
-                  >
-                    <LiveWatchtowerPanel
-                      shares={shares}
-                      activeShareId={activeShareId}
-                      onSelectShareId={setActiveShareId}
-                      snapshot={watchtowerSnapshot}
-                      loading={watchtowerLoading}
-                      latestSecretUrl={latestMintedUrl}
-                      splitPreviewOpen={splitPreviewOpen}
-                      onToggleSplitPreview={() => setSplitPreviewOpen((prev) => !prev)}
-                      onRevoke={handleRevoke}
-                      onDecision={handleDecision}
-                      onWhisper={handleWhisper}
-                      onMerge={handleMerge}
-                    />
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          </aside>
+          <SessionTranscriptPane
+            session={sessionDetail}
+            loading={detailLoading}
+            pickingMode={pickingMode}
+            selectedMessageIds={selectedMessageIds}
+            onToggleMessage={handleToggleMessage}
+            onSelectAllMessages={handleSelectAllMessages}
+            onClearSelectedMessages={() => setSelectedMessageIds([])}
+            onFinishPicking={() => {
+              setPickingMode(false);
+              setShareModalOpen(true);
+            }}
+            onCancelPicking={() => {
+              setPickingMode(false);
+            }}
+          />
         </div>
 
         {splitPreviewOpen && activeShareId && (
-          <div className="h-[520px] shrink-0 border-t border-emerald-500/40 lg:h-full lg:w-[440px] lg:border-t-0 lg:border-l xl:w-[480px]">
+          <div className="h-[52dvh] shrink-0 border-t border-slate-200 lg:h-full lg:w-[440px] lg:border-t-0 lg:border-l xl:w-[480px] dark:border-zinc-800">
             <GuestEphemeralPortal
               shareId={activeShareId}
               initialSecret={
@@ -559,6 +454,46 @@ export function OwnerStudioView() {
           </div>
         )}
       </div>
+
+      <MintCYFPanel
+        open={shareModalOpen}
+        onClose={() => setShareModalOpen(false)}
+        session={sessionDetail}
+        contextMode={contextMode}
+        onContextModeChange={setContextMode}
+        selectedMessageIds={selectedMessageIds}
+        onStartPickingMessages={() => {
+          setContextMode("MODE_B_CHERRY_PICK");
+          setShareModalOpen(false);
+          setPickingMode(true);
+        }}
+        approvedCapsule={approvedCapsule}
+        onApprovedCapsuleChange={setApprovedCapsule}
+        onResetCapsule={() => setApprovedCapsule(sessionDetail?.suggestedCapsule ?? "")}
+        minting={minting}
+        mintError={mintError}
+        mintedUrl={latestMintedUrl}
+        onMintShare={handleMintShare}
+        onOpenAuditDrawer={() => setWatchtowerOpen(true)}
+        onOpenSplitPreview={() => setSplitPreviewOpen(true)}
+      />
+
+      <LiveWatchtowerPanel
+        open={watchtowerOpen}
+        onClose={() => setWatchtowerOpen(false)}
+        shares={shares}
+        activeShareId={activeShareId}
+        onSelectShareId={setActiveShareId}
+        snapshot={watchtowerSnapshot}
+        loading={watchtowerLoading}
+        latestSecretUrl={latestMintedUrl}
+        splitPreviewOpen={splitPreviewOpen}
+        onToggleSplitPreview={() => setSplitPreviewOpen((prev) => !prev)}
+        onRevoke={handleRevoke}
+        onDecision={handleDecision}
+        onWhisper={handleWhisper}
+        onMerge={handleMerge}
+      />
     </div>
   );
 }

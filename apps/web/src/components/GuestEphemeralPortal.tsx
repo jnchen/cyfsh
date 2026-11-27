@@ -2,15 +2,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import type { GuestBootstrapView, GuestTurnMessage } from "@cyfsh/protocol";
 import {
+  ArrowUp,
+  CaretDown,
+  CaretRight,
+  ChatCircleDots,
   CheckCircle,
   ClockCountdown,
-  Cpu,
   LockKey,
-  PaperPlaneRight,
-  ShieldCheck,
   ShieldWarning,
   Sparkle,
-  UserCircle,
   X,
 } from "@phosphor-icons/react";
 import {
@@ -25,14 +25,16 @@ import {
   clearGuestSessionAuth,
   formatClockTime,
   formatCountdown,
-  getContextModeMeta,
-  getPermissionTierMeta,
   loadGuestSessionAuth,
   resolveAndCacheGuestSecret,
   saveGuestSessionAuth,
 } from "../lib/format";
 import { useI18n } from "../lib/i18n";
-import { CyfBrandMark, EngineBadge, LanguageSwitchButton } from "./BrandAndBadges";
+import {
+  CyfBrandMark,
+  LanguageSwitchButton,
+  ThemeSwitchButton,
+} from "./BrandAndBadges";
 
 export interface GuestEphemeralPortalProps {
   shareId: string;
@@ -63,10 +65,12 @@ export function GuestEphemeralPortal({
     return paramGuest ? paramGuest.trim() : "";
   });
   const [passcode, setPasscode] = useState("");
+  const [forceShowPasscode, setForceShowPasscode] = useState(false);
   const [bootstrap, setBootstrap] = useState<GuestBootstrapView | null>(null);
   const [joining, setJoining] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [sessionRevoked, setSessionRevoked] = useState(false);
+  const [seedExpanded, setSeedExpanded] = useState(false);
 
   const [draftPrompt, setDraftPrompt] = useState("");
   const [sending, setSending] = useState(false);
@@ -178,7 +182,11 @@ export function GuestEphemeralPortal({
       if (err instanceof ApiHttpError && err.status === 403) {
         setSessionRevoked(true);
       } else {
-        setAuthError(err instanceof Error ? err.message : m.guest.errJoinFallback);
+        const msg = err instanceof Error ? err.message : m.guest.errJoinFallback;
+        if (msg.toLowerCase().includes("passcode")) {
+          setForceShowPasscode(true);
+        }
+        setAuthError(msg);
       }
     } finally {
       setJoining(false);
@@ -283,38 +291,62 @@ export function GuestEphemeralPortal({
     bootstrap?.status === "MERGED" ||
     bootstrap?.status === "ARCHIVED";
 
+  const renderMinimalHeader = (topicTitle?: string, hostName?: string, rightMeta?: React.ReactNode) => (
+    <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-200/70 bg-white/90 px-4 backdrop-blur-md sm:px-6 dark:border-zinc-800/80 dark:bg-zinc-950/90">
+      <div className="flex min-w-0 items-center gap-3">
+        <CyfBrandMark compact />
+        {topicTitle && (
+          <>
+            <div className="h-3.5 w-px shrink-0 bg-slate-200 dark:bg-zinc-800" aria-hidden="true" />
+            <div className="flex min-w-0 items-baseline gap-2">
+              <h1 className="truncate text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                {topicTitle}
+              </h1>
+              {hostName && (
+                <span className="hidden shrink-0 text-xs text-slate-400 sm:inline dark:text-zinc-500">
+                  {m.guest.hostPrefix} {hostName}
+                </span>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1.5">
+        {rightMeta}
+        <ThemeSwitchButton />
+        <LanguageSwitchButton />
+        {embedded && onCloseEmbedded && (
+          <button
+            type="button"
+            onClick={onCloseEmbedded}
+            aria-label={m.common.closeSplitPreviewAria}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+          >
+            <X size={16} />
+          </button>
+        )}
+      </div>
+    </header>
+  );
+
   if (!bootstrap && isClosed) {
     return (
       <div
-        className={`flex flex-col bg-zinc-950 ${
+        className={`flex flex-col bg-[#f7f8fa] text-slate-900 dark:bg-zinc-950 dark:text-zinc-100 ${
           embedded ? "h-full" : "min-h-[100dvh]"
         }`}
       >
-        <header className="flex h-[60px] shrink-0 items-center justify-between border-b border-zinc-800/80 px-4 sm:px-6">
-          <CyfBrandMark compact />
-          <div className="flex items-center gap-2">
-            <LanguageSwitchButton />
-            {embedded && onCloseEmbedded && (
-              <button
-                type="button"
-                onClick={onCloseEmbedded}
-                aria-label={m.common.closeSplitPreviewAria}
-                className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800"
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-        </header>
-        <div className="flex flex-1 items-center justify-center px-4 py-10">
-          <div className="w-full max-w-md rounded-xl border border-zinc-800/90 bg-zinc-900/90 p-6 text-center">
-            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full border border-emerald-500/40 bg-emerald-950/60 text-emerald-400">
-              <CheckCircle size={22} weight="duotone" />
+        {renderMinimalHeader()}
+        <div className="flex flex-1 items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-7 text-center shadow-sm ring-1 ring-slate-200/80 dark:bg-zinc-900 dark:ring-zinc-800">
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
+              <CheckCircle size={24} weight="duotone" />
             </div>
-            <h1 className="mt-4 text-base font-semibold text-zinc-100">
+            <h1 className="mt-4 text-base font-semibold text-slate-900 dark:text-zinc-100">
               {m.guest.concludedTitle}
             </h1>
-            <p className="mt-2 text-xs leading-relaxed text-zinc-300">
+            <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-zinc-400">
               {publicMeta?.hostDisplayName
                 ? m.guest.concludedByHost(
                     publicMeta.hostDisplayName,
@@ -322,7 +354,7 @@ export function GuestEphemeralPortal({
                   )
                 : m.guest.concludedGeneric}
             </p>
-            <p className="mt-3 font-mono text-[11px] text-zinc-400">
+            <p className="mt-4 text-[11px] text-slate-400 dark:text-zinc-500">
               {m.guest.concludedFooter}
             </p>
           </div>
@@ -333,111 +365,84 @@ export function GuestEphemeralPortal({
 
   if (!bootstrap) {
     const showSecretInput = initialSecret.trim().length === 0 && secret.trim().length < 8;
-    const requirePasscode = Boolean(publicMeta?.requirePasscode);
+    const requirePasscode = Boolean(publicMeta?.requirePasscode) || forceShowPasscode;
 
     return (
       <div
-        className={`flex flex-col bg-zinc-950 ${
+        className={`flex flex-col bg-[#f7f8fa] text-slate-900 dark:bg-zinc-950 dark:text-zinc-100 ${
           embedded ? "h-full" : "min-h-[100dvh]"
         }`}
       >
-        <header className="flex h-[60px] shrink-0 items-center justify-between border-b border-zinc-800/80 px-4 sm:px-6">
-          <CyfBrandMark compact />
-          <div className="flex items-center gap-2">
-            <span className="hidden rounded-full border border-emerald-500/35 bg-emerald-950/60 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 whitespace-nowrap sm:inline-block">
-              {m.guest.portalBadge}
-            </span>
-            <LanguageSwitchButton />
-            {embedded && onCloseEmbedded && (
-              <button
-                type="button"
-                onClick={onCloseEmbedded}
-                aria-label={m.common.closeSplitPreviewAria}
-                className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800"
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-        </header>
+        {renderMinimalHeader()}
 
         <div className="flex flex-1 items-center justify-center p-4 sm:p-6">
           <motion.div
-            initial={reduceMotion ? false : { opacity: 0, y: 12 }}
+            initial={reduceMotion ? false : { opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ type: "spring", stiffness: 300, damping: 28 }}
-            className="w-full max-w-md rounded-xl border border-zinc-800/90 bg-zinc-900/90 p-6 shadow-2xl"
+            transition={{ type: "spring", stiffness: 340, damping: 30 }}
+            className="w-full max-w-[400px] rounded-2xl bg-white p-7 shadow-sm ring-1 ring-slate-200/80 dark:bg-zinc-900 dark:ring-zinc-800"
           >
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-950/60 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 whitespace-nowrap">
-                <ShieldCheck size={12} weight="fill" />
-                <span>{m.guest.isolatedShadowBadge}</span>
-              </span>
-              {publicMeta?.engine && <EngineBadge engine={publicMeta.engine} />}
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-xs">
+              <ChatCircleDots size={22} weight="fill" />
             </div>
 
-            <h1 className="mt-4 text-lg font-semibold tracking-tight text-zinc-100">
+            <h1 className="mt-4 text-lg font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
               {publicMeta?.topic ?? m.guest.defaultTopic}
             </h1>
-            <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
-              {publicMeta?.hostDisplayName ? (
-                <>
-                  {m.guest.invitedByPrefix}{" "}
-                  <span className="font-semibold text-zinc-100">{publicMeta.hostDisplayName}</span>{" "}
-                  {m.guest.invitedBySuffix}
-                </>
-              ) : (
-                m.guest.verifyInviteDesc
-              )}
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-500 dark:text-zinc-400">
+              {publicMeta?.hostDisplayName
+                ? m.guest.invitedBy(publicMeta.hostDisplayName)
+                : m.guest.verifyInviteDesc}
             </p>
 
             <form onSubmit={(e) => void handleJoin(e)} className="mt-5 space-y-3.5">
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor="guest-name-input" className="text-xs font-medium text-zinc-200">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="guest-name-input"
+                  className="block text-xs font-medium text-slate-700 dark:text-zinc-300"
+                >
                   {m.guest.yourNameLabel}
                 </label>
                 <input
                   id="guest-name-input"
                   type="text"
                   required
+                  autoFocus={!embedded}
                   maxLength={48}
                   value={guestName}
                   onChange={(e) => setGuestName(e.target.value)}
                   placeholder={m.guest.yourNamePlaceholder}
-                  className="h-9 rounded-lg border border-zinc-700/90 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/15 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
                 />
               </div>
 
-              {(requirePasscode || publicMeta === null) && (
-                <div className="flex flex-col gap-1.5">
+              {requirePasscode && (
+                <div className="space-y-1.5">
                   <label
                     htmlFor="guest-passcode-input"
-                    className="inline-flex items-center gap-1 text-xs font-medium text-zinc-200"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-zinc-300"
                   >
-                    <LockKey size={13} className="text-emerald-400" />
-                    <span>
-                      {requirePasscode ? m.guest.sessionPasscode : m.guest.optionalPasscode}
-                    </span>
+                    <LockKey size={13} className="text-slate-400" />
+                    <span>{m.guest.sessionPasscode}</span>
                   </label>
                   <input
                     id="guest-passcode-input"
                     type="password"
-                    required={requirePasscode}
+                    required
                     value={passcode}
                     onChange={(e) => setPasscode(e.target.value)}
-                    placeholder={
-                      requirePasscode
-                        ? m.guest.enterPasscodePlaceholder
-                        : m.guest.optionalPasscodePlaceholder
-                    }
-                    className="h-9 rounded-lg border border-zinc-700/90 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
+                    placeholder={m.guest.enterPasscodePlaceholder}
+                    className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/15 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
               )}
 
               {showSecretInput && (
-                <div className="flex flex-col gap-1.5">
-                  <label htmlFor="guest-secret-input" className="text-xs font-medium text-zinc-200">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="guest-secret-input"
+                    className="block text-xs font-medium text-slate-700 dark:text-zinc-300"
+                  >
                     {m.guest.secretFragmentLabel}
                   </label>
                   <input
@@ -445,9 +450,13 @@ export function GuestEphemeralPortal({
                     type="text"
                     required
                     value={secret}
-                    onChange={(e) => setSecret(e.target.value)}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      const hashIdx = raw.indexOf("#");
+                      setSecret(hashIdx >= 0 ? raw.slice(hashIdx + 1) : raw);
+                    }}
                     placeholder={m.guest.secretFragmentPlaceholder}
-                    className="h-9 rounded-lg border border-zinc-700/90 bg-zinc-950 px-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none"
+                    className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                   />
                 </div>
               )}
@@ -455,7 +464,7 @@ export function GuestEphemeralPortal({
               {authError && (
                 <div
                   role="alert"
-                  className="rounded-lg border border-rose-500/50 bg-rose-950/60 px-3 py-2 text-xs text-rose-200"
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 dark:border-rose-500/40 dark:bg-rose-950/50 dark:text-rose-200"
                 >
                   {authError}
                 </div>
@@ -464,7 +473,7 @@ export function GuestEphemeralPortal({
               <button
                 type="submit"
                 disabled={joining}
-                className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 text-sm font-semibold text-zinc-950 transition-all hover:bg-emerald-400 disabled:opacity-50 whitespace-nowrap active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                className="flex h-11 w-full items-center justify-center rounded-xl bg-blue-600 px-4 text-sm font-medium text-white shadow-xs transition-all hover:bg-blue-700 disabled:opacity-50 active:scale-[0.99]"
               >
                 <span>{joining ? m.guest.verifyingBtn : m.guest.joinBtn}</span>
               </button>
@@ -475,143 +484,107 @@ export function GuestEphemeralPortal({
     );
   }
 
-  const tierMeta = getPermissionTierMeta(bootstrap.permissionTier, locale);
-  const modeMeta = getContextModeMeta(bootstrap.contextMode, locale);
   const countdown = formatCountdown(bootstrap.expiresAt, nowMs, locale);
   const isBlindOrClean =
     bootstrap.contextMode === "MODE_A_BLIND_CAPSULE" ||
     bootstrap.contextMode === "MODE_D_CLEAN_INTERVIEW";
   const quotaExhausted = bootstrap.usedTurns >= bootstrap.maxTurns || countdown.expired;
 
+  const headerRightMeta = (
+    <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-400">
+      <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium dark:bg-zinc-900">
+        {m.guest.turnsCount(bootstrap.usedTurns, bootstrap.maxTurns)}
+      </span>
+      <span
+        className={`hidden items-center gap-1 rounded-full px-2.5 py-1 font-medium sm:inline-flex ${
+          countdown.urgent
+            ? "bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300"
+            : "bg-slate-100 dark:bg-zinc-900"
+        }`}
+      >
+        <ClockCountdown size={13} className="text-blue-600 dark:text-blue-400" />
+        <span>{countdown.label}</span>
+      </span>
+    </div>
+  );
+
   return (
     <div
-      className={`flex flex-col bg-zinc-950 ${
+      className={`flex flex-col bg-white text-slate-900 dark:bg-zinc-950 dark:text-zinc-100 ${
         embedded ? "h-full" : "min-h-[100dvh]"
       }`}
     >
-      <header className="flex min-h-[60px] shrink-0 flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 bg-zinc-950/95 px-4 py-2 sm:px-6">
-        <div className="flex min-w-0 items-center gap-3">
-          <CyfBrandMark compact />
-          <div className="h-4 w-px shrink-0 bg-zinc-800" aria-hidden="true" />
-          <div className="min-w-0">
-            <h1 className="truncate text-xs font-semibold text-zinc-100 sm:text-sm">
-              {bootstrap.topic}
-            </h1>
-            <div className="flex items-center gap-2 text-[11px] text-zinc-400">
-              <span>
-                {m.guest.hostPrefix} {bootstrap.hostDisplayName}
-              </span>
-              <span>·</span>
-              <span className="font-mono">{tierMeta.guardTag}</span>
-            </div>
-          </div>
-        </div>
+      {renderMinimalHeader(bootstrap.topic, bootstrap.hostDisplayName, headerRightMeta)}
 
-        <div className="flex items-center gap-2 whitespace-nowrap">
-          <EngineBadge engine={bootstrap.engine} />
-          <span className="rounded-full border border-zinc-800 bg-zinc-900 px-2.5 py-1 font-mono text-[11px] font-medium text-zinc-200">
-            {m.guest.turnsCount(bootstrap.usedTurns, bootstrap.maxTurns)}
-          </span>
-          <span
-            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium ${
-              countdown.urgent
-                ? "border-amber-500/50 bg-amber-950/60 text-amber-300"
-                : "border-zinc-800 bg-zinc-900 text-zinc-300"
-            }`}
-          >
-            <ClockCountdown size={13} className="text-emerald-400" />
-            <span>{countdown.label}</span>
-          </span>
-          <LanguageSwitchButton />
-          {embedded && onCloseEmbedded && (
-            <button
-              type="button"
-              onClick={onCloseEmbedded}
-              aria-label={m.common.closeSplitPreviewAria}
-              className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800"
-            >
-              <X size={14} />
-            </button>
-          )}
-        </div>
-      </header>
-
-      <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col overflow-y-auto px-4 py-5 sm:px-6">
-        <div className="space-y-4">
+      <main className="flex-1 overflow-y-auto">
+        <div className="mx-auto flex w-full max-w-3xl flex-col space-y-6 px-4 pt-6 pb-8 sm:px-6">
           {isBlindOrClean ? (
-            <section className="rounded-xl border border-zinc-800/90 bg-zinc-900/75 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
-                  <ShieldCheck size={15} weight="duotone" />
-                  <span>
-                    {modeMeta.title} · {m.guest.scopedBriefSuffix}
-                  </span>
-                </span>
-                <span className="rounded-full border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-zinc-400">
-                  {bootstrap.workspaceName}
-                </span>
+            <section className="rounded-2xl bg-[#f7f8fa] p-5 dark:bg-zinc-900/80">
+              <div className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
+                {m.guest.briefHeader}
               </div>
-
-              <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-zinc-200">
+              <p className="mt-1.5 text-[13px] leading-relaxed text-slate-600 whitespace-pre-wrap dark:text-zinc-300">
                 {bootstrap.publicBriefSummary
                   ? bootstrap.publicBriefSummary
                   : m.guest.defaultBrief(bootstrap.topic)}
               </p>
 
-              {bootstrap.suggestedPrompts.length > 0 && bootstrap.guestMessages.length === 0 && !isClosed && (
-                <div className="mt-3.5 space-y-1.5">
-                  <div className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-400">
-                    <Sparkle size={12} className="text-emerald-400" />
-                    <span>{m.guest.starterPromptsLabel}</span>
+              {bootstrap.suggestedPrompts.length > 0 &&
+                bootstrap.guestMessages.length === 0 &&
+                !isClosed && (
+                  <div className="mt-4 space-y-2">
+                    <div className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 dark:text-zinc-500">
+                      <Sparkle size={12} weight="fill" className="text-blue-600 dark:text-blue-400" />
+                      <span>{m.guest.starterPromptsLabel}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {bootstrap.suggestedPrompts.map((promptText, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          disabled={sending}
+                          onClick={() => void submitMessage(promptText)}
+                          className="rounded-xl border border-slate-200/90 bg-white px-3.5 py-2 text-left text-xs text-slate-700 shadow-2xs transition-colors hover:border-blue-300 hover:text-blue-600 active:scale-[0.99] dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-blue-500/50 dark:hover:text-blue-300"
+                        >
+                          {promptText}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    {bootstrap.suggestedPrompts.map((promptText, i) => (
-                      <button
-                        key={i}
-                        type="button"
-                        disabled={sending}
-                        onClick={() => void submitMessage(promptText)}
-                        className="rounded-full border border-emerald-500/35 bg-emerald-950/35 px-3 py-1.5 text-left text-xs text-emerald-200 transition-colors hover:border-emerald-400 hover:bg-emerald-900/50 active:scale-[0.99]"
-                      >
-                        {promptText}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+                )}
             </section>
           ) : (
             bootstrap.seedMessages.length > 0 && (
-              <section
-                aria-label={m.guest.sharedExcerptsHeader(bootstrap.seedMessages.length)}
-                className="space-y-2.5 rounded-xl border border-zinc-800/90 bg-zinc-900/50 p-4"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-zinc-200">
-                    {m.guest.sharedExcerptsHeader(bootstrap.seedMessages.length)}
-                  </span>
-                  <span className="rounded-full border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[10px] text-zinc-400">
-                    {m.guest.readOnlySeed}
-                  </span>
-                </div>
-                <div className="space-y-2">
-                  {bootstrap.seedMessages.map((seed) => (
-                    <div
-                      key={seed.id}
-                      className="rounded-lg border border-zinc-800/80 bg-zinc-950/85 p-3 text-xs"
-                    >
-                      <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
-                        <span>
-                          {seed.role === "user" ? m.guest.hostContext : m.guest.agentContext}
-                        </span>
-                        <time>{formatClockTime(seed.timestamp)}</time>
+              <section className="rounded-2xl border border-slate-200/80 bg-[#f7f8fa] p-4 dark:border-zinc-800 dark:bg-zinc-900/70">
+                <button
+                  type="button"
+                  onClick={() => setSeedExpanded((prev) => !prev)}
+                  className="flex w-full items-center justify-between text-left text-xs font-medium text-slate-700 dark:text-zinc-200"
+                >
+                  <span>{m.guest.sharedExcerptsHeader(bootstrap.seedMessages.length)}</span>
+                  {seedExpanded ? <CaretDown size={14} /> : <CaretRight size={14} />}
+                </button>
+
+                {seedExpanded && (
+                  <div className="mt-3 space-y-2.5 border-t border-slate-200/70 pt-3 dark:border-zinc-800">
+                    {bootstrap.seedMessages.map((seed) => (
+                      <div
+                        key={seed.id}
+                        className="rounded-xl bg-white p-3 text-xs ring-1 ring-slate-200/70 dark:bg-zinc-950 dark:ring-zinc-800"
+                      >
+                        <div className="flex items-center justify-between text-[11px] text-slate-400 dark:text-zinc-500">
+                          <span className="font-medium text-slate-600 dark:text-zinc-300">
+                            {seed.role === "user" ? m.guest.hostContext : m.guest.agentContext}
+                          </span>
+                          <time>{formatClockTime(seed.timestamp)}</time>
+                        </div>
+                        <p className="mt-1.5 leading-relaxed text-slate-700 whitespace-pre-wrap dark:text-zinc-300">
+                          {seed.content}
+                        </p>
                       </div>
-                      <p className="mt-1.5 whitespace-pre-wrap leading-relaxed text-zinc-300">
-                        {seed.content}
-                      </p>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </section>
             )
           )}
@@ -621,81 +594,87 @@ export function GuestEphemeralPortal({
             const isGuardBlocked = Boolean(turn.blockedByGuard);
             const isNotice = turn.role === "system_notice";
 
-            return (
-              <article
-                key={turn.id}
-                className={`rounded-xl border p-4 ${
-                  isGuardBlocked
-                    ? "border-amber-500/45 bg-amber-950/25 text-amber-100"
-                    : isNotice
-                      ? "border-amber-500/40 bg-zinc-900/80 text-amber-200"
-                      : isGuest
-                        ? "ml-6 border-emerald-500/35 bg-emerald-950/20 text-zinc-100"
-                        : "mr-4 border-zinc-800/90 bg-zinc-900/80 text-zinc-100"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
-                    {isGuardBlocked ? (
-                      <>
-                        <ShieldWarning size={14} weight="fill" className="text-amber-400" />
-                        <span className="text-amber-200">{m.guest.sandboxNotice}</span>
-                      </>
-                    ) : isGuest ? (
-                      <>
-                        <UserCircle size={14} className="text-emerald-400" />
-                        <span>{turn.guestName ?? (guestName || m.guest.youFallback)}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Cpu size={14} className="text-emerald-400" />
-                        <span>{m.guest.agentLabel}</span>
-                      </>
-                    )}
-                  </span>
-                  <time className="font-mono text-[10px] text-zinc-400">
-                    {formatClockTime(turn.createdAt)}
-                  </time>
-                </div>
+            if (isGuest) {
+              return (
+                <article key={turn.id} className="ml-auto flex max-w-[85%] flex-col items-end sm:max-w-[78%]">
+                  <div className="rounded-2xl rounded-tr-sm bg-[#eff6ff] px-4 py-3 text-[14px] leading-[1.65] text-slate-900 ring-1 ring-blue-100 whitespace-pre-wrap break-words dark:bg-blue-950/60 dark:text-blue-50 dark:ring-blue-900/50">
+                    {turn.content}
+                  </div>
+                  <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-slate-400 dark:text-zinc-500">
+                    <span>{turn.guestName ?? (guestName || m.guest.youFallback)}</span>
+                    <span>·</span>
+                    <time>{formatClockTime(turn.createdAt)}</time>
+                  </div>
+                </article>
+              );
+            }
 
-                <div className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed sm:text-[13px]">
-                  {turn.content}
+            if (isGuardBlocked || isNotice) {
+              return (
+                <article
+                  key={turn.id}
+                  className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-100"
+                >
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <ShieldWarning size={15} weight="fill" className="text-amber-600 dark:text-amber-400" />
+                    <span>{m.guest.sandboxNotice}</span>
+                  </div>
+                  <p className="mt-1.5 leading-relaxed whitespace-pre-wrap">{turn.content}</p>
+                </article>
+              );
+            }
+
+            return (
+              <article key={turn.id} className="flex items-start gap-3.5">
+                <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-50 text-blue-600 ring-1 ring-blue-100 dark:bg-blue-950/60 dark:text-blue-400 dark:ring-blue-900/50">
+                  <Sparkle size={14} weight="fill" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[14px] leading-[1.72] text-slate-800 whitespace-pre-wrap break-words dark:text-zinc-200">
+                    {turn.content}
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-400 dark:text-zinc-500">
+                    <span>{m.guest.agentLabel}</span>
+                    <span>·</span>
+                    <time>{formatClockTime(turn.createdAt)}</time>
+                  </div>
                 </div>
               </article>
             );
           })}
 
           {sending && (
-            <div
-              aria-label={m.guest.generatingAria}
-              className="mr-4 space-y-2 rounded-xl border border-zinc-800/80 bg-zinc-900/70 p-4"
-            >
-              <div className="h-3 w-28 animate-pulse rounded bg-zinc-800" />
-              <div className="h-3 w-full animate-pulse rounded bg-zinc-800/80" />
-              <div className="h-3 w-4/5 animate-pulse rounded bg-zinc-800/70" />
+            <div aria-label={m.guest.generatingAria} className="flex items-start gap-3.5">
+              <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
+                <Sparkle size={14} weight="fill" className="animate-pulse" />
+              </div>
+              <div className="flex-1 space-y-2 pt-1">
+                <div className="h-3.5 w-3/4 animate-pulse rounded-lg bg-slate-100 dark:bg-zinc-800" />
+                <div className="h-3.5 w-1/2 animate-pulse rounded-lg bg-slate-100 dark:bg-zinc-800" />
+              </div>
             </div>
           )}
 
           {bootstrap.status === "AWAITING_APPROVAL" && !isClosed && (
-            <div className="flex items-center gap-2.5 rounded-xl border border-amber-500/45 bg-amber-950/30 p-3.5 text-xs text-amber-200">
-              <ShieldWarning size={16} weight="duotone" className="shrink-0 text-amber-400" />
+            <div className="flex items-center gap-2.5 rounded-2xl border border-amber-200 bg-amber-50/80 p-3.5 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-200">
+              <ShieldWarning size={16} weight="duotone" className="shrink-0 text-amber-600 dark:text-amber-400" />
               <span>{m.guest.awaitingApprovalNotice(bootstrap.hostDisplayName)}</span>
             </div>
           )}
 
           {isClosed && (
             <motion.section
-              initial={reduceMotion ? false : { opacity: 0, y: 10 }}
+              initial={reduceMotion ? false : { opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
-              className="rounded-xl border border-emerald-500/45 bg-emerald-950/25 p-5 text-center"
+              className="rounded-2xl border border-slate-200 bg-[#f7f8fa] p-5 text-center dark:border-zinc-800 dark:bg-zinc-900/70"
             >
-              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-emerald-500/40 bg-emerald-950/80 text-emerald-400">
+              <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-full bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
                 <CheckCircle size={20} weight="duotone" />
               </div>
-              <h2 className="mt-3 text-sm font-semibold text-zinc-100">
+              <h2 className="mt-2.5 text-sm font-semibold text-slate-900 dark:text-zinc-100">
                 {m.guest.closedByHostTitle(bootstrap.hostDisplayName)}
               </h2>
-              <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
+              <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-zinc-400">
                 {m.guest.closedByHostDesc(bootstrap.usedTurns)}
               </p>
             </motion.section>
@@ -706,12 +685,12 @@ export function GuestEphemeralPortal({
       </main>
 
       {!isClosed && (
-        <footer className="border-t border-zinc-800/80 bg-zinc-900/75 px-4 py-3 sm:px-6">
+        <footer className="shrink-0 bg-gradient-to-t from-white via-white to-white/0 px-4 pt-2 pb-4 sm:px-6 dark:from-zinc-950 dark:via-zinc-950 dark:to-zinc-950/0">
           <div className="mx-auto max-w-3xl space-y-2">
             {sendError && (
               <div
                 role="alert"
-                className="rounded-lg border border-rose-500/50 bg-rose-950/60 px-3 py-1.5 text-xs text-rose-200"
+                className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-700 dark:border-rose-500/40 dark:bg-rose-950/50 dark:text-rose-200"
               >
                 {sendError}
               </div>
@@ -722,38 +701,34 @@ export function GuestEphemeralPortal({
                 e.preventDefault();
                 void submitMessage(draftPrompt);
               }}
-              className="space-y-1.5"
+              className="rounded-2xl border border-slate-200/90 bg-white p-3 shadow-[0_4px_20px_-4px_rgba(15,23,42,0.06)] transition-all focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-500/15 dark:border-zinc-800 dark:bg-zinc-900"
             >
-              <label htmlFor="guest-message-box" className="block text-[11px] font-medium text-zinc-300">
-                {m.guest.composerLabel}
-              </label>
-              <div className="flex items-end gap-2">
-                <textarea
-                  id="guest-message-box"
-                  rows={2}
-                  disabled={sending || quotaExhausted}
-                  value={draftPrompt}
-                  onChange={(e) => setDraftPrompt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void submitMessage(draftPrompt);
-                    }
-                  }}
-                  placeholder={
-                    quotaExhausted
-                      ? m.guest.quotaEndedPlaceholder
-                      : m.guest.composerPlaceholder
+              <textarea
+                id="guest-message-box"
+                rows={2}
+                disabled={sending || quotaExhausted}
+                value={draftPrompt}
+                onChange={(e) => setDraftPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    void submitMessage(draftPrompt);
                   }
-                  className="flex-1 resize-none rounded-lg border border-zinc-700/90 bg-zinc-950 px-3 py-2 text-xs leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none focus:ring-1 focus:ring-emerald-500/50 disabled:opacity-50"
-                />
+                }}
+                aria-label={m.guest.composerPlaceholder}
+                placeholder={
+                  quotaExhausted ? m.guest.quotaEndedPlaceholder : m.guest.composerPlaceholder
+                }
+                className="w-full resize-none bg-transparent text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-50 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+              />
+              <div className="mt-1 flex items-center justify-end">
                 <button
                   type="submit"
                   disabled={sending || quotaExhausted || draftPrompt.trim().length === 0}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:opacity-50 whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                  aria-label={m.guest.sendBtn}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-blue-600 text-white shadow-xs transition-all hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 active:scale-[0.96] dark:disabled:bg-zinc-800 dark:disabled:text-zinc-600"
                 >
-                  <PaperPlaneRight size={15} weight="bold" />
-                  <span>{m.guest.sendBtn}</span>
+                  <ArrowUp size={17} weight="bold" />
                 </button>
               </div>
             </form>

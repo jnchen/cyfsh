@@ -1,14 +1,15 @@
 import { useState } from "react";
-import type { AgentEngineId, EngineHealthStatus } from "@cyfsh/protocol";
+import type { AgentEngineId } from "@cyfsh/protocol";
 import {
+  ChatCircleDots,
   Check,
   Code,
   Copy,
   Cpu,
   Database,
-  PlugsConnected,
+  Moon,
+  Sun,
   TerminalWindow,
-  Translate,
   Waveform,
 } from "@phosphor-icons/react";
 import { ENGINE_VISUAL_META } from "../lib/format";
@@ -18,21 +19,40 @@ export function CyfBrandMark({ compact = false }: { compact?: boolean }) {
   const { m } = useI18n();
   return (
     <div
-      title="Chat Yourself — stop playing human middleman with your AI"
-      className="flex items-center gap-2.5 select-none whitespace-nowrap"
+      title="Chat Yourself: stop playing human middleman with your AI"
+      className="flex items-center gap-2 select-none whitespace-nowrap"
     >
-      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-emerald-500/40 bg-emerald-950/60 text-emerald-400 shadow-[inset_0_1px_0_rgba(16,185,129,0.2)]">
-        <PlugsConnected size={18} weight="duotone" />
+      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white shadow-xs">
+        <ChatCircleDots size={16} weight="fill" />
       </div>
-      <div className="flex items-baseline gap-2">
-        <span className="text-sm font-semibold tracking-tight text-zinc-100">CYF</span>
+      <div className="flex items-baseline gap-1.5">
+        <span className="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
+          CYF
+        </span>
         {!compact && (
-          <span className="hidden font-mono text-[11px] font-medium text-zinc-400 xl:inline">
+          <span className="hidden text-xs font-normal text-slate-400 sm:inline dark:text-zinc-400">
             {m.common.brandSubtitle}
           </span>
         )}
       </div>
     </div>
+  );
+}
+
+export function ThemeSwitchButton() {
+  const { theme, toggleTheme, m } = useI18n();
+  const isDark = theme === "dark";
+
+  return (
+    <button
+      type="button"
+      onClick={toggleTheme}
+      aria-label={m.common.switchThemeAria}
+      title={m.common.switchThemeAria}
+      className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 active:scale-[0.97] dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+    >
+      {isDark ? <Sun size={16} weight="duotone" /> : <Moon size={16} weight="duotone" />}
+    </button>
   );
 }
 
@@ -46,21 +66,16 @@ export function LanguageSwitchButton() {
       onClick={toggleLocale}
       aria-label={m.common.switchLanguageAria}
       title={m.common.switchLanguageAria}
-      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-700/90 bg-zinc-900 px-2.5 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-600 hover:bg-zinc-800 whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
+      className="inline-flex h-8 items-center justify-center rounded-full px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap active:scale-[0.97] dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
     >
-      <Translate size={14} weight="duotone" className="text-emerald-400" />
-      <span className="inline-flex items-center gap-1 font-mono text-[11px]">
-        <span className={isZh ? "font-semibold text-emerald-300" : "text-zinc-400"}>中文</span>
-        <span className="text-zinc-600">/</span>
-        <span className={!isZh ? "font-semibold text-emerald-300" : "text-zinc-400"}>EN</span>
-      </span>
+      <span>{isZh ? "EN" : "中文"}</span>
     </button>
   );
 }
 
 export function EngineIcon({
   engine,
-  size = 14,
+  size = 13,
   className = "",
 }: {
   engine: AgentEngineId;
@@ -85,53 +100,10 @@ export function EngineBadge({ engine }: { engine: AgentEngineId }) {
   const meta = ENGINE_VISUAL_META[engine];
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${meta.badgeClass}`}
+      className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap ${meta.badgeClass}`}
     >
-      <EngineIcon engine={engine} size={12} className="text-emerald-400" />
       <span>{meta.shortName}</span>
     </span>
-  );
-}
-
-export function EngineHealthCapsule({
-  status,
-  activeFilter,
-  onSelectEngine,
-}: {
-  status: EngineHealthStatus;
-  activeFilter: boolean;
-  onSelectEngine: (engine: AgentEngineId) => void;
-}) {
-  const meta = ENGINE_VISUAL_META[status.engine];
-  const isOnline =
-    status.binaryInstalled || status.storageDetected || status.discoveredSessionCount > 0;
-
-  return (
-    <button
-      type="button"
-      onClick={() => onSelectEngine(status.engine)}
-      title={`${status.displayName} (${status.storageRoot})`}
-      className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70 ${
-        activeFilter
-          ? "border-emerald-500/60 bg-emerald-950/60 text-emerald-200"
-          : "border-zinc-800/90 bg-zinc-900/90 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100"
-      }`}
-    >
-      <span
-        aria-hidden="true"
-        className={`h-1.5 w-1.5 rounded-full ${isOnline ? meta.dotOnlineClass : "bg-zinc-600"}`}
-      />
-      <span>{meta.shortName}</span>
-      <span
-        className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] ${
-          activeFilter
-            ? "bg-emerald-500/20 text-emerald-200"
-            : "bg-zinc-800/90 text-zinc-300"
-        }`}
-      >
-        {status.discoveredSessionCount}
-      </span>
-    </button>
   );
 }
 
@@ -173,14 +145,14 @@ export function CopyActionButton({
 
   const baseClass =
     variant === "primary"
-      ? "bg-emerald-500 text-zinc-950 hover:bg-emerald-400 font-semibold border border-emerald-400/30"
-      : "border border-zinc-700/90 bg-zinc-900 text-zinc-200 hover:border-zinc-600 hover:bg-zinc-800 font-medium";
+      ? "bg-blue-600 text-white hover:bg-blue-700 font-medium shadow-xs"
+      : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-medium dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700";
 
   return (
     <button
       type="button"
       onClick={() => void handleCopy()}
-      className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-all whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70 ${baseClass}`}
+      className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs transition-all whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 ${baseClass}`}
     >
       {copied ? <Check size={14} weight="bold" /> : <Copy size={14} />}
       <span>{copied ? resolvedCopiedLabel : resolvedLabel}</span>

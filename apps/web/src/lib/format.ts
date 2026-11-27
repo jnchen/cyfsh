@@ -2,13 +2,14 @@ import {
   AGENT_ENGINE_CATALOG,
   type AgentEngineId,
   type ContextMode,
-  type EngineHealthStatus,
   type DiscoveredSession,
+  type EngineHealthStatus,
   type PermissionTier,
   type ShareStatus,
 } from "@cyfsh/protocol";
 
 export type Locale = "zh-CN" | "en";
+export type ThemeMode = "light" | "dark";
 
 export const ALL_ENGINE_IDS: readonly AgentEngineId[] = [
   "claude-code",
@@ -30,43 +31,48 @@ export interface EngineVisualMeta {
 export const ENGINE_VISUAL_META: Record<AgentEngineId, EngineVisualMeta> = {
   "claude-code": {
     id: "claude-code",
-    shortName: "Claude Code",
+    shortName: "Claude",
     vendor: "Anthropic",
     protocolTag: "Stream-JSON",
-    badgeClass: "border-zinc-700/90 bg-zinc-900 text-zinc-200",
-    dotOnlineClass: "bg-emerald-400",
+    badgeClass:
+      "bg-slate-100 text-slate-600 border-slate-200/80 dark:bg-zinc-800/90 dark:text-zinc-300 dark:border-zinc-700/80",
+    dotOnlineClass: "bg-blue-600 dark:bg-blue-400",
   },
   codex: {
     id: "codex",
     shortName: "Codex",
     vendor: "OpenAI",
-    protocolTag: "App-Server RPC",
-    badgeClass: "border-zinc-700/90 bg-zinc-900 text-zinc-200",
-    dotOnlineClass: "bg-emerald-400",
+    protocolTag: "App-Server",
+    badgeClass:
+      "bg-slate-100 text-slate-600 border-slate-200/80 dark:bg-zinc-800/90 dark:text-zinc-300 dark:border-zinc-700/80",
+    dotOnlineClass: "bg-blue-600 dark:bg-blue-400",
   },
   opencode: {
     id: "opencode",
     shortName: "OpenCode",
     vendor: "SST",
     protocolTag: "HTTP + ACP",
-    badgeClass: "border-zinc-700/90 bg-zinc-900 text-zinc-200",
-    dotOnlineClass: "bg-emerald-400",
+    badgeClass:
+      "bg-slate-100 text-slate-600 border-slate-200/80 dark:bg-zinc-800/90 dark:text-zinc-300 dark:border-zinc-700/80",
+    dotOnlineClass: "bg-blue-600 dark:bg-blue-400",
   },
   dsh: {
     id: "dsh",
     shortName: "Dsh",
     vendor: "DeepSeek",
     protocolTag: "Cordis ACP",
-    badgeClass: "border-zinc-700/90 bg-zinc-900 text-zinc-200",
-    dotOnlineClass: "bg-emerald-400",
+    badgeClass:
+      "bg-slate-100 text-slate-600 border-slate-200/80 dark:bg-zinc-800/90 dark:text-zinc-300 dark:border-zinc-700/80",
+    dotOnlineClass: "bg-blue-600 dark:bg-blue-400",
   },
   codebuddy: {
     id: "codebuddy",
     shortName: "CodeBuddy",
-    vendor: "Tencent Cloud",
-    protocolTag: "Headless Serve",
-    badgeClass: "border-zinc-700/90 bg-zinc-900 text-zinc-200",
-    dotOnlineClass: "bg-emerald-400",
+    vendor: "Tencent",
+    protocolTag: "Headless",
+    badgeClass:
+      "bg-slate-100 text-slate-600 border-slate-200/80 dark:bg-zinc-800/90 dark:text-zinc-300 dark:border-zinc-700/80",
+    dotOnlineClass: "bg-blue-600 dark:bg-blue-400",
   },
 };
 
@@ -83,73 +89,72 @@ export interface ContextModeMeta {
 export const CONTEXT_MODE_META: Record<ContextMode, ContextModeMeta> = {
   MODE_A_BLIND_CAPSULE: {
     mode: "MODE_A_BLIND_CAPSULE",
-    code: "MODE A",
-    title: "Blind Spec Capsule",
-    badge: "Default Safe",
-    guestViewSummary: "Guest UI displays zero prior history",
-    runtimeContextSummary: "Clean shadow session seeded only with approved capsule",
+    code: "DEFAULT",
+    title: "Hide History",
+    badge: "Recommended",
+    guestViewSummary: "Colleague opens a clean chat while AI keeps your current project context",
+    runtimeContextSummary: "Only your summary brief is shared with AI",
   },
   MODE_B_CHERRY_PICK: {
     mode: "MODE_B_CHERRY_PICK",
-    code: "MODE B",
-    title: "Cherry-Pick Slice",
-    badge: "Selective",
-    guestViewSummary: "Guest UI shows only checked messages",
-    runtimeContextSummary: "Clean shadow session injected with selected messages + capsule",
+    code: "SELECT",
+    title: "Selected Messages Only",
+    badge: "Custom",
+    guestViewSummary: "Colleague only sees the specific messages you check",
+    runtimeContextSummary: "Checked messages + brief summary",
   },
   MODE_C_FULL_FORK: {
     mode: "MODE_C_FULL_FORK",
-    code: "MODE C",
-    title: "Native Full Fork",
-    badge: "Trusted Dev",
-    guestViewSummary: "Guest UI displays sanitized conversation history",
-    runtimeContextSummary: "Native --fork-session / thread/fork with full memory",
-    cautionNote:
-      "Full session memory remains accessible to the agent runtime. Use only with trusted engineering peers.",
+    code: "FULL",
+    title: "Full Conversation",
+    badge: "Teammates",
+    guestViewSummary: "Colleague can read prior turns and continue in a safe branch",
+    runtimeContextSummary: "Forks full session memory without modifying your main thread",
+    cautionNote: "Prior session context stays accessible to AI. Best for trusted teammates.",
   },
   MODE_D_CLEAN_INTERVIEW: {
     mode: "MODE_D_CLEAN_INTERVIEW",
-    code: "MODE D",
-    title: "Clean Room Interview",
+    code: "BLANK",
+    title: "Blank Session",
     badge: "Zero Context",
-    guestViewSummary: "Guest UI displays topic prompt only",
-    runtimeContextSummary: "Fresh session with zero prior context injection",
+    guestViewSummary: "Fresh chat with topic title only and zero prior context",
+    runtimeContextSummary: "Zero prior history injected",
   },
 };
 
 const CONTEXT_MODE_META_ZH: Record<ContextMode, ContextModeMeta> = {
   MODE_A_BLIND_CAPSULE: {
     mode: "MODE_A_BLIND_CAPSULE",
-    code: "MODE A",
-    title: "盲盒规格胶囊",
-    badge: "默认安全",
-    guestViewSummary: "同事端不显示任何历史对话记录",
-    runtimeContextSummary: "全新影子会话仅注入已审阅的脱敏规格胶囊",
+    code: "推荐",
+    title: "不让同事看历史",
+    badge: "默认推荐",
+    guestViewSummary: "同事打开是干净新对话，但 AI 知道当前需求背景",
+    runtimeContextSummary: "仅向 AI 提供脱敏背景摘要",
   },
   MODE_B_CHERRY_PICK: {
     mode: "MODE_B_CHERRY_PICK",
-    code: "MODE B",
-    title: "按条勾选历史",
-    badge: "选择透出",
-    guestViewSummary: "同事端仅展示已勾选的历史消息片段",
-    runtimeContextSummary: "全新影子会话注入勾选消息与脱敏规格胶囊",
+    code: "按条选",
+    title: "仅看我勾选的几条",
+    badge: "自由勾选",
+    guestViewSummary: "在对话里勾哪几条，同事就只看到哪几条",
+    runtimeContextSummary: "勾选消息 + 背景摘要",
   },
   MODE_C_FULL_FORK: {
     mode: "MODE_C_FULL_FORK",
-    code: "MODE C",
-    title: "原生完整分支",
-    badge: "可信研发",
-    guestViewSummary: "同事端显示脱敏后的历史对话时间线",
-    runtimeContextSummary: "调用原生 --fork-session / thread/fork 继承完整记忆",
-    cautionNote: "智能体运行时仍可访问完整历史记忆，请仅对同组可信研发同事开启。",
+    code: "完整",
+    title: "可看完整对话",
+    badge: "同组同事",
+    guestViewSummary: "同事能看到之前的对话，并在独立分支里接着聊",
+    runtimeContextSummary: "派生独立分支，不影响你的主会话",
+    cautionNote: "AI 会保留完整上下文记忆，适合发给同组研发同事。",
   },
   MODE_D_CLEAN_INTERVIEW: {
     mode: "MODE_D_CLEAN_INTERVIEW",
-    code: "MODE D",
-    title: "洁净室需求访谈",
-    badge: "零上下文",
-    guestViewSummary: "同事端仅显示议题说明，零先验引导",
-    runtimeContextSummary: "全新空白会话，不注入任何历史上下文",
+    code: "空白",
+    title: "纯空白新对话",
+    badge: "零背景",
+    guestViewSummary: "完全不带任何历史背景，仅展示讨论标题",
+    runtimeContextSummary: "零历史注入",
   },
 };
 
@@ -168,34 +173,34 @@ export interface PermissionTierMeta {
 export const PERMISSION_TIER_META: Record<PermissionTier, PermissionTierMeta> = {
   TIER_1_DISCUSS_AND_DRAFT: {
     tier: "TIER_1_DISCUSS_AND_DRAFT",
-    code: "TIER 1",
-    title: "Discuss & Draft Lock",
-    summary: "Read-only repo inspection + virtual draft buffer. Shell execution and repo writes blocked.",
-    guardTag: "Read-Only + Draft Lock",
+    code: "READ-ONLY",
+    title: "Chat & Read-Only",
+    summary: "Colleague can discuss and draft ideas; modifying files or running commands is blocked.",
+    guardTag: "Read-only",
   },
   TIER_2_WORKTREE_SANDBOX: {
     tier: "TIER_2_WORKTREE_SANDBOX",
-    code: "TIER 2",
-    title: "Isolated Worktree Sandbox",
-    summary: "Ephemeral Git worktree isolation. Grey-zone shell commands gated by live Owner approval.",
-    guardTag: "Git Worktree + Broker",
+    code: "SANDBOX",
+    title: "Isolated Sandbox (With Approval)",
+    summary: "Runs in a separate Git worktree; sensitive commands require your live approval.",
+    guardTag: "Approval gated",
   },
 };
 
 const PERMISSION_TIER_META_ZH: Record<PermissionTier, PermissionTierMeta> = {
   TIER_1_DISCUSS_AND_DRAFT: {
     tier: "TIER_1_DISCUSS_AND_DRAFT",
-    code: "TIER 1",
-    title: "纯讨论与草稿锁",
-    summary: "仓库只读检索 + 虚拟草稿区缓存，物理阻断源码写入与终端命令执行。",
-    guardTag: "只读 + 草稿锁",
+    code: "只读",
+    title: "仅聊天讨论（只读安全）",
+    summary: "可自由讨论需求与方案，禁止修改本地代码或执行终端命令。",
+    guardTag: "只读保护",
   },
   TIER_2_WORKTREE_SANDBOX: {
     tier: "TIER_2_WORKTREE_SANDBOX",
-    code: "TIER 2",
-    title: "隔离 Worktree 沙箱",
-    summary: "独立临时 Git Worktree 隔离运行，灰区命令须经主人实时在线审批。",
-    guardTag: "Worktree 隔离 + 审批",
+    code: "沙箱",
+    title: "允许沙箱试跑（需我审批）",
+    summary: "在隔离目录运行，涉及运行测试等操作需经过你点击同意。",
+    guardTag: "需主人审批",
   },
 };
 
@@ -222,12 +227,11 @@ export function formatRelativeTime(iso: string, locale: Locale = "en"): string {
 
 export function formatClockTime(iso: string): string {
   const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return "--:--:--";
+  if (Number.isNaN(ts)) return "--:--";
   const d = new Date(ts);
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");
-  const ss = String(d.getSeconds()).padStart(2, "0");
-  return `${hh}:${mm}:${ss}`;
+  return `${hh}:${mm}`;
 }
 
 export function formatCountdown(
@@ -246,7 +250,7 @@ export function formatCountdown(
   const remainingSec = Math.floor((target - nowMs) / 1000);
   if (remainingSec <= 0) {
     return {
-      label: locale === "zh-CN" ? "已过期" : "Expired",
+      label: locale === "zh-CN" ? "已结束" : "Ended",
       expired: true,
       urgent: true,
     };
@@ -279,33 +283,39 @@ export function formatShareStatusLabel(
   switch (status) {
     case "ACTIVE":
       return {
-        label: isZh ? "进行中" : "ACTIVE",
-        pillClass: "border-emerald-500/40 bg-emerald-950/70 text-emerald-300",
+        label: isZh ? "分享中" : "Active",
+        pillClass:
+          "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-500/40 dark:bg-blue-950/60 dark:text-blue-300",
       };
     case "AWAITING_APPROVAL":
       return {
-        label: isZh ? "等待主人审批" : "AWAITING APPROVAL",
-        pillClass: "border-amber-500/50 bg-amber-950/70 text-amber-300",
+        label: isZh ? "待你审批" : "Needs Approval",
+        pillClass:
+          "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/50 dark:bg-amber-950/70 dark:text-amber-300",
       };
     case "PAUSED":
       return {
-        label: isZh ? "已暂停" : "PAUSED",
-        pillClass: "border-amber-500/40 bg-amber-950/50 text-amber-200",
+        label: isZh ? "已暂停" : "Paused",
+        pillClass:
+          "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-200",
       };
     case "REVOKED":
       return {
-        label: isZh ? "已关闭" : "CLOSED",
-        pillClass: "border-rose-500/40 bg-rose-950/60 text-rose-300",
+        label: isZh ? "已关闭" : "Closed",
+        pillClass:
+          "border-slate-200 bg-slate-100 text-slate-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300",
       };
     case "MERGED":
       return {
-        label: isZh ? "已回流主会话" : "MERGED",
-        pillClass: "border-emerald-500/40 bg-emerald-950/50 text-emerald-200",
+        label: isZh ? "已采纳结论" : "Merged",
+        pillClass:
+          "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-500/40 dark:bg-blue-950/50 dark:text-blue-200",
       };
     case "ARCHIVED":
       return {
-        label: isZh ? "已归档" : "ARCHIVED",
-        pillClass: "border-zinc-700 bg-zinc-900 text-zinc-400",
+        label: isZh ? "已归档" : "Archived",
+        pillClass:
+          "border-slate-200 bg-slate-100 text-slate-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400",
       };
   }
 }
@@ -384,7 +394,7 @@ export function saveOwnerShareSecret(shareId: string, secret: string): void {
     window.sessionStorage.setItem(`${OWNER_SECRET_KEY_PREFIX}${shareId}`, secret);
     window.localStorage.setItem(`${OWNER_SECRET_KEY_PREFIX}${shareId}`, secret);
   } catch {
-    // Ignore storage quota errors in restricted browsing contexts
+    // Ignore storage quota errors
   }
 }
 
@@ -421,7 +431,7 @@ export function saveGuestSessionAuth(shareId: string, token: string, guestName: 
     window.sessionStorage.setItem(`${GUEST_TOKEN_KEY_PREFIX}${shareId}`, token);
     window.sessionStorage.setItem(`${GUEST_NAME_KEY_PREFIX}${shareId}`, guestName);
   } catch {
-    // Ignore storage quota errors
+    // Ignore
   }
 }
 

@@ -13,7 +13,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](./LICENSE)
 [![Engines](https://img.shields.io/badge/Native%20Engines-Claude%20Code%20%7C%20Codex%20%7C%20OpenCode%20%7C%20Dsh%20%7C%20CodeBuddy-10b981.svg)](#4-本地原生会话自动发现支持矩阵)
 
-[English README](./README.en.md) · [技术可行性与产品调研总报告](./docs/REPORT.md) · [架构蓝图](./docs/05-opensource-blueprint.md) · [参与贡献](./CONTRIBUTING.md)
+[English README](./README.en.md) · [架构蓝图](./docs/05-opensource-blueprint.md) · [参与贡献](./CONTRIBUTING.md)
 
 <br />
 
@@ -77,17 +77,13 @@ cyf ls --engine claude-code --query 退款       # 按指定引擎与关键词�
 
 执行 `npx cyfsh`（或全局安装后执行 `cyf start`），用浏览器打开 **`http://127.0.0.1:4780`** 进入主人端 **CYF Studio**。
 
-> 界面默认根据浏览器语言自动展示中文或英文，也可随时点击顶栏右侧的 **`中文 / EN`** 按钮实时切换语言（同样支持 URL 参数 `?lang=zh` 或 `?lang=en`）。
+> 界面默认采用清爽护眼的浅色对话布局（类似 DeepSeek / 豆包网页版），支持在顶栏一键切换浅色/深色外观与 **`中文 / EN`** 语言。
 
-### 第二步：挑一个会话，配置上下文并生成临时链接
+### 第二步：挑一个会话，一键生成分享链接
 
-1. **选会话**：在左栏 **本地原生会话 (Local Native Sessions)** 选择自动扫描出的任意本地会话（若本机首次使用暂无历史记录，系统自带 5 条跨引擎实战演示会话供立即体验）。
-2. **选模式**：在右栏 **创建 CYF 分享 (Mint CYF Link)** 选择上下文透出策略：
-   - **Mode A · 盲盒规格胶囊（默认推荐）**：同事界面看不到任何旧聊天记录，Agent 后台仅装载下方可编辑的《脱敏需求规格胶囊》。
-   - **Mode B · 按条勾选历史**：在中间时间线上自由勾选你想给同事看的那几条消息。
-   - **Mode C · 原生完整分支**：面向同组可信研发联调，调用原生 `--fork-session` / `thread/fork` 派生分支。
-   - **Mode D · 洁净室需求访谈**：零背景先验引导，结构化收集同事真实诉求。
-3. **发链接**：点击绿色 **生成 CYF 临时分享链接**，复制生成的 `/s/<shareId>#<secret>` 加密链接发给同事（也可点击顶栏 **分屏同事视角** 在同屏右侧直接体验同事端）。
+1. **选会话**：在左侧会话列表点击任意本地会话（首次无历史时内置 5 条示例会话）。
+2. **点分享**：点击右上角蓝色 **`分享给同事`**，选择同事可见范围（默认 **不让同事看历史**，也可选择 **仅看我勾选的几条** 或 **可看完整对话**；访问密码、有效时长等均收纳在「更多设置」中按需展开）。
+3. **发链接**：点击 **`生成分享链接`**，复制链接发给同事（也可点 **预览同事视角** 同屏体验）。
 
 > **如何把链接发给其他电脑上的同事？**
 >
@@ -139,7 +135,6 @@ cyf ls --engine claude-code --query 退款       # 按指定引擎与关键词�
 
 ### 深度技术文档索引（`docs/`）
 
-- [docs/REPORT.md](./docs/REPORT.md)：技术可行性总报告（Hooks / ACP / PTY / MCP 深度对比、国内外 13+ 款产品调研与演进路线）
 - [docs/05-opensource-blueprint.md](./docs/05-opensource-blueprint.md)：CYF 架构蓝图（五引擎本地发现规范、技术栈选型与 UI 设计规范）
 - [docs/01-mechanism-analysis.md](./docs/01-mechanism-analysis.md)：六大底层机制可行性深度拆解
 - [docs/02-coding-agents-survey.md](./docs/02-coding-agents-survey.md)：国内外主流 Coding Agent 协作能力全景调研

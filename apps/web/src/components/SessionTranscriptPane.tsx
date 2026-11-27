@@ -1,33 +1,31 @@
 import { useState } from "react";
 import type {
-  ContextMode,
   DiscoveredMessage,
   DiscoveredSessionDetail,
 } from "@cyfsh/protocol";
 import {
   CaretDown,
   CaretRight,
-  CheckSquare,
-  Cpu,
-  FileCode,
-  GitBranch,
+  ChatCircleDots,
+  CheckCircle,
+  Circle,
   ShieldWarning,
-  Square,
+  Sparkle,
   TerminalWindow,
-  UserCircle,
 } from "@phosphor-icons/react";
 import { formatClockTime } from "../lib/format";
 import { useI18n } from "../lib/i18n";
-import { EngineBadge } from "./BrandAndBadges";
 
 export interface SessionTranscriptPaneProps {
   session: DiscoveredSessionDetail | null;
   loading: boolean;
-  contextMode: ContextMode;
+  pickingMode: boolean;
   selectedMessageIds: string[];
   onToggleMessage: (messageId: string) => void;
   onSelectAllMessages: () => void;
   onClearSelectedMessages: () => void;
+  onFinishPicking: () => void;
+  onCancelPicking: () => void;
 }
 
 function MessageTraceDrawer({ message }: { message: DiscoveredMessage }) {
@@ -41,53 +39,40 @@ function MessageTraceDrawer({ message }: { message: DiscoveredMessage }) {
   }
 
   return (
-    <div className="mt-2.5 rounded-lg border border-zinc-800/90 bg-zinc-950/90">
+    <div className="mb-2.5">
       <button
         type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11px] font-medium text-zinc-300 hover:text-zinc-100 whitespace-nowrap"
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((prev) => !prev);
+        }}
+        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/80 dark:hover:text-zinc-200"
       >
-        <span className="inline-flex items-center gap-1.5">
-          {open ? <CaretDown size={12} /> : <CaretRight size={12} />}
-          <span>
-            {m.transcript.internalTrace}
-            {hasThinking ? m.transcript.reasoningSummary : ""}
-            {toolCount > 0 ? m.transcript.toolCallsCount(toolCount) : ""}
-          </span>
-        </span>
-        <span className="font-mono text-[10px] text-zinc-400">{m.transcript.hostOnly}</span>
+        <span>{m.transcript.thoughtToggle(hasThinking, toolCount)}</span>
+        {open ? <CaretDown size={12} /> : <CaretRight size={12} />}
       </button>
 
       {open && (
-        <div className="space-y-2 border-t border-zinc-800/80 px-3 py-2.5 text-xs">
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="mt-2 space-y-2 rounded-xl border-l-2 border-slate-200 pl-3.5 text-xs text-slate-500 dark:border-zinc-700 dark:text-zinc-400"
+        >
           {hasThinking && (
-            <div className="space-y-1">
-              <div className="font-mono text-[10px] font-semibold text-zinc-400">
-                {m.transcript.thinkingSummaryHeader}
-              </div>
-              <p className="font-mono text-[11px] leading-relaxed text-zinc-300">
-                {message.thinkingSummary}
-              </p>
-            </div>
+            <p className="leading-relaxed whitespace-pre-wrap">{message.thinkingSummary}</p>
           )}
 
           {message.toolCalls && message.toolCalls.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="font-mono text-[10px] font-semibold text-zinc-400">
-                {m.transcript.toolInvocationsHeader}
-              </div>
+            <div className="space-y-1">
               {message.toolCalls.map((tc, index) => (
                 <div
                   key={`${message.id}_tc_${index}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-zinc-800/80 bg-zinc-900/70 px-2.5 py-1.5 font-mono text-[11px]"
+                  className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-600 dark:bg-zinc-900 dark:text-zinc-300"
                 >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <TerminalWindow size={13} className="shrink-0 text-emerald-400" />
-                    <span className="font-semibold text-zinc-200">{tc.name}</span>
-                    <span className="truncate text-zinc-400">{tc.summary}</span>
-                  </div>
+                  <TerminalWindow size={13} className="shrink-0 text-slate-400" />
+                  <span className="font-medium">{tc.name}</span>
+                  <span className="truncate text-slate-400 dark:text-zinc-500">{tc.summary}</span>
                   {tc.isSensitive && (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-950/60 px-2 py-0.5 text-[10px] font-semibold text-rose-300 whitespace-nowrap">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-medium text-rose-600 dark:bg-rose-950/60 dark:text-rose-300">
                       <ShieldWarning size={11} />
                       <span>{m.transcript.sensitiveStripped}</span>
                     </span>
@@ -105,173 +90,191 @@ function MessageTraceDrawer({ message }: { message: DiscoveredMessage }) {
 export function SessionTranscriptPane({
   session,
   loading,
-  contextMode,
+  pickingMode,
   selectedMessageIds,
   onToggleMessage,
   onSelectAllMessages,
   onClearSelectedMessages,
+  onFinishPicking,
+  onCancelPicking,
 }: SessionTranscriptPaneProps) {
   const { m } = useI18n();
-  const isCherryPick = contextMode === "MODE_B_CHERRY_PICK";
   const selectableCount =
     session?.messages.filter((msg) => msg.role === "user" || msg.role === "assistant").length ?? 0;
 
   return (
     <section
       aria-label={m.transcript.ariaLabel}
-      className="flex h-full min-w-0 flex-col border-b border-zinc-800/80 bg-zinc-950 lg:border-r lg:border-b-0"
+      className="relative flex h-full min-w-0 flex-1 flex-col bg-white dark:bg-zinc-950"
     >
       {loading ? (
-        <div className="space-y-4 p-5">
-          <div className="h-16 animate-pulse rounded-xl border border-zinc-800 bg-zinc-900/60" />
-          <div className="h-28 animate-pulse rounded-xl border border-zinc-800 bg-zinc-900/50" />
-          <div className="h-36 animate-pulse rounded-xl border border-zinc-800 bg-zinc-900/50" />
+        <div className="mx-auto w-full max-w-3xl space-y-6 px-4 py-8 sm:px-8">
+          <div className="ml-auto h-14 w-2/3 animate-pulse rounded-2xl bg-slate-100 dark:bg-zinc-900" />
+          <div className="h-28 w-5/6 animate-pulse rounded-2xl bg-slate-100/80 dark:bg-zinc-900/70" />
+          <div className="ml-auto h-12 w-1/2 animate-pulse rounded-2xl bg-slate-100 dark:bg-zinc-900" />
         </div>
       ) : !session ? (
         <div className="flex flex-1 items-center justify-center p-8 text-center">
-          <div className="max-w-sm space-y-2">
-            <p className="text-sm font-semibold text-zinc-200">{m.transcript.selectPromptTitle}</p>
-            <p className="text-xs leading-relaxed text-zinc-400">{m.transcript.selectPromptDesc}</p>
+          <div className="max-w-sm space-y-2.5">
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-950/50 dark:text-blue-400">
+              <ChatCircleDots size={24} weight="duotone" />
+            </div>
+            <p className="text-base font-semibold text-slate-900 dark:text-zinc-100">
+              {m.transcript.selectPromptTitle}
+            </p>
+            <p className="text-xs leading-relaxed text-slate-500 dark:text-zinc-400">
+              {m.transcript.selectPromptDesc}
+            </p>
           </div>
         </div>
       ) : (
         <>
-          <div className="space-y-2.5 border-b border-zinc-800/80 bg-zinc-900/55 px-4 py-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <EngineBadge engine={session.engine} />
-                {session.gitBranch && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-950 px-2.5 py-0.5 font-mono text-[11px] text-zinc-300">
-                    <GitBranch size={12} className="text-emerald-400" />
-                    <span>{session.gitBranch}</span>
-                  </span>
-                )}
-                {session.model && (
-                  <span className="hidden rounded-full border border-zinc-800 bg-zinc-950 px-2.5 py-0.5 font-mono text-[11px] text-zinc-400 sm:inline-block">
-                    {session.model}
-                  </span>
-                )}
-              </div>
-              <span className="font-mono text-[11px] text-zinc-400">
-                {m.transcript.turnsIndexed(session.messages.length)}
-              </span>
-            </div>
+          <div className="flex-1 overflow-y-auto">
+            <div className="mx-auto w-full max-w-3xl space-y-6 px-4 pt-6 pb-28 sm:px-8">
+              {session.messages.map((msg, idx) => {
+                const selectable =
+                  pickingMode && (msg.role === "user" || msg.role === "assistant");
+                const isChecked = selectedMessageIds.includes(msg.id);
+                const isUser = msg.role === "user";
+                const isAssistant = msg.role === "assistant";
 
-            <h1 className="text-sm font-semibold tracking-tight text-zinc-100 sm:text-base">
-              {session.title}
-            </h1>
-
-            <div className="flex items-center gap-1.5 rounded-lg border border-zinc-800/90 bg-zinc-950/90 px-2.5 py-1.5 font-mono text-[11px] text-zinc-400">
-              <FileCode size={14} className="shrink-0 text-emerald-400" />
-              <span className="truncate" title={session.sourcePath}>
-                {session.sourcePath}
-              </span>
-            </div>
-
-            {isCherryPick && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/35 px-3 py-2">
-                <div className="text-xs text-emerald-200">
-                  <span className="font-semibold">{m.transcript.cherryPickActive}</span>{" "}
-                  <span>
-                    {m.transcript.cherryPickSummary(selectedMessageIds.length, selectableCount)}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={onSelectAllMessages}
-                    className="rounded-lg border border-emerald-500/40 bg-emerald-950/80 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-900/80 whitespace-nowrap"
+                return (
+                  <article
+                    key={msg.id}
+                    onClick={selectable ? () => onToggleMessage(msg.id) : undefined}
+                    className={`group relative transition-all ${
+                      selectable
+                        ? `cursor-pointer rounded-2xl p-3 -mx-3 ${
+                            isChecked
+                              ? "bg-blue-50/70 ring-1 ring-blue-300 dark:bg-blue-950/25 dark:ring-blue-500/40"
+                              : "hover:bg-slate-50 dark:hover:bg-zinc-900/60"
+                          }`
+                        : ""
+                    }`}
                   >
-                    {m.transcript.selectAll}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onClearSelectedMessages}
-                    className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap"
-                  >
-                    {m.common.clear}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="flex-1 space-y-3 overflow-y-auto p-4">
-            {session.messages.map((msg, idx) => {
-              const selectable = isCherryPick && (msg.role === "user" || msg.role === "assistant");
-              const isChecked = selectedMessageIds.includes(msg.id);
-              const isAssistant = msg.role === "assistant";
-
-              return (
-                <article
-                  key={msg.id}
-                  className={`rounded-xl border p-3.5 transition-colors ${
-                    selectable && isChecked
-                      ? "border-emerald-500/60 bg-emerald-950/20"
-                      : isAssistant
-                        ? "border-zinc-800/80 bg-zinc-900/65"
-                        : "border-zinc-800/60 bg-zinc-950/90"
-                  }`}
-                >
-                  <div className="flex items-start gap-3">
-                    {selectable && (
-                      <button
-                        type="button"
-                        onClick={() => onToggleMessage(msg.id)}
-                        aria-label={m.transcript.includeMsgAria(idx + 1)}
-                        aria-pressed={isChecked}
-                        className="mt-0.5 shrink-0 rounded text-zinc-400 transition-colors hover:text-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
-                      >
-                        {isChecked ? (
-                          <CheckSquare size={18} weight="fill" className="text-emerald-400" />
-                        ) : (
-                          <Square size={18} />
-                        )}
-                      </button>
-                    )}
-
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap ${
-                              isAssistant
-                                ? "border-emerald-500/35 bg-emerald-950/50 text-emerald-300"
-                                : "border-zinc-700 bg-zinc-900 text-zinc-200"
-                            }`}
-                          >
-                            {isAssistant ? <Cpu size={11} /> : <UserCircle size={11} />}
-                            <span>
-                              {msg.role === "user"
-                                ? m.transcript.roleHost
-                                : msg.role === "assistant"
-                                  ? m.transcript.roleAgent
-                                  : m.transcript.roleSystem}
-                            </span>
-                          </span>
-                          <span className="font-mono text-[10px] text-zinc-500">#{idx + 1}</span>
-                          {selectable && isChecked && (
-                            <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
-                              {m.transcript.sharedToGuest}
-                            </span>
+                    <div className="flex items-start gap-3">
+                      {selectable && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleMessage(msg.id);
+                          }}
+                          aria-label={m.transcript.includeMsgAria(idx + 1)}
+                          aria-pressed={isChecked}
+                          className="mt-1 shrink-0 text-slate-300 transition-colors hover:text-blue-600 dark:text-zinc-600 dark:hover:text-blue-400"
+                        >
+                          {isChecked ? (
+                            <CheckCircle
+                              size={20}
+                              weight="fill"
+                              className="text-blue-600 dark:text-blue-400"
+                            />
+                          ) : (
+                            <Circle size={20} />
                           )}
+                        </button>
+                      )}
+
+                      {isUser ? (
+                        <div className="ml-auto flex max-w-[85%] flex-col items-end sm:max-w-[78%]">
+                          <div className="rounded-2xl rounded-tr-sm bg-[#f3f5f8] px-4 py-3 text-[14px] leading-[1.65] text-slate-800 whitespace-pre-wrap break-words dark:bg-zinc-800/90 dark:text-zinc-100">
+                            {msg.content}
+                          </div>
+                          <div className="mt-1 flex items-center gap-2 px-1 text-[11px] text-slate-400 opacity-0 transition-opacity group-hover:opacity-100 dark:text-zinc-500">
+                            {selectable && isChecked && (
+                              <span className="font-medium text-blue-600 dark:text-blue-400">
+                                {m.transcript.sharedToGuest}
+                              </span>
+                            )}
+                            <time>{formatClockTime(msg.timestamp)}</time>
+                          </div>
                         </div>
-                        <time className="font-mono text-[11px] text-zinc-400">
-                          {formatClockTime(msg.timestamp)}
-                        </time>
-                      </div>
+                      ) : (
+                        <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                          <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-50 text-blue-600 ring-1 ring-blue-100 dark:bg-blue-950/60 dark:text-blue-400 dark:ring-blue-900/50">
+                            <Sparkle size={14} weight="fill" />
+                          </div>
 
-                      <div className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-200 sm:text-[13px]">
-                        {msg.content}
-                      </div>
+                          <div className="min-w-0 flex-1">
+                            {isAssistant && <MessageTraceDrawer message={msg} />}
 
-                      <MessageTraceDrawer message={msg} />
+                            <div className="text-[14px] leading-[1.72] text-slate-800 whitespace-pre-wrap break-words dark:text-zinc-200">
+                              {msg.content}
+                            </div>
+
+                            <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-400 opacity-0 transition-opacity group-hover:opacity-100 dark:text-zinc-500">
+                              <span>
+                                {isAssistant ? m.transcript.roleAgent : m.transcript.roleSystem}
+                              </span>
+                              <span>·</span>
+                              <time>{formatClockTime(msg.timestamp)}</time>
+                              {selectable && isChecked && (
+                                <>
+                                  <span>·</span>
+                                  <span className="font-medium text-blue-600 dark:text-blue-400">
+                                    {m.transcript.sharedToGuest}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                </article>
-              );
-            })}
+                  </article>
+                );
+              })}
+            </div>
           </div>
+
+          {pickingMode && (
+            <div className="pointer-events-none absolute right-0 bottom-5 left-0 flex justify-center px-4">
+              <div className="pointer-events-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/90 bg-white/95 px-4 py-3 shadow-xl backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700 dark:text-zinc-200">
+                  <span className="font-medium">
+                    {m.studio.pickingBanner(selectedMessageIds.length)}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={onSelectAllMessages}
+                      disabled={selectedMessageIds.length >= selectableCount}
+                      className="rounded-lg px-2 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50 disabled:opacity-40 dark:text-blue-400 dark:hover:bg-blue-950/50"
+                    >
+                      {m.transcript.selectAll}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onClearSelectedMessages}
+                      disabled={selectedMessageIds.length === 0}
+                      className="rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                    >
+                      {m.common.clear}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onCancelPicking}
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                  >
+                    {m.studio.cancelPickingBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onFinishPicking}
+                    disabled={selectedMessageIds.length === 0}
+                    className="rounded-xl bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    {m.studio.finishPickingBtn}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
     </section>

@@ -1,138 +1,164 @@
-import type { AgentEngineId, EngineHealthStatus } from "@cyfsh/protocol";
+import type { DiscoveredSessionDetail } from "@cyfsh/protocol";
 import {
-  ArrowSquareOut,
-  ArrowsClockwise,
   Broadcast,
   Columns,
+  ShareNetwork,
+  SidebarSimple,
 } from "@phosphor-icons/react";
 import { useI18n } from "../lib/i18n";
-import { CyfBrandMark, EngineHealthCapsule, LanguageSwitchButton } from "./BrandAndBadges";
+import {
+  CyfBrandMark,
+  EngineBadge,
+  LanguageSwitchButton,
+  ThemeSwitchButton,
+} from "./BrandAndBadges";
 
 export interface OwnerTopbarProps {
-  engines: EngineHealthStatus[];
-  selectedEngine: AgentEngineId | "ALL";
-  onToggleEngine: (engine: AgentEngineId) => void;
+  session: DiscoveredSessionDetail | null;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
   activeShareCount: number;
-  rescanning: boolean;
+  totalShareCount: number;
+  pendingApprovalCount: number;
   offlineFallback: boolean;
   activeGuestUrl: string | null;
   splitPreviewOpen: boolean;
   onToggleSplitPreview: () => void;
-  onOpenWatchtowerTab: () => void;
-  onRescan: () => void;
+  onOpenShareModal: () => void;
+  onOpenWatchtower: () => void;
 }
 
 export function OwnerTopbar({
-  engines,
-  selectedEngine,
-  onToggleEngine,
+  session,
+  sidebarOpen,
+  onToggleSidebar,
   activeShareCount,
-  rescanning,
+  totalShareCount,
+  pendingApprovalCount,
   offlineFallback,
   activeGuestUrl,
   splitPreviewOpen,
   onToggleSplitPreview,
-  onOpenWatchtowerTab,
-  onRescan,
+  onOpenShareModal,
+  onOpenWatchtower,
 }: OwnerTopbarProps) {
   const { m } = useI18n();
 
   return (
-    <header className="flex h-[60px] shrink-0 items-center justify-between gap-4 border-b border-zinc-800/80 bg-zinc-950/95 px-4">
-      <div className="flex min-w-0 items-center gap-3 overflow-x-auto py-1">
-        <CyfBrandMark />
-        <div className="h-4 w-px shrink-0 bg-zinc-800" aria-hidden="true" />
-        <nav
-          aria-label={m.topbar.engineHealthAria}
-          className="flex items-center gap-1.5 whitespace-nowrap"
+    <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-200/70 bg-white/90 px-3.5 backdrop-blur-md sm:px-5 dark:border-zinc-800/80 dark:bg-zinc-950/90">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <button
+          type="button"
+          onClick={onToggleSidebar}
+          aria-label={m.common.toggleSidebarAria}
+          title={m.common.toggleSidebarAria}
+          className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 active:scale-[0.97] dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 ${
+            sidebarOpen ? "lg:hidden" : ""
+          }`}
         >
-          {engines.map((eng) => (
-            <EngineHealthCapsule
-              key={eng.engine}
-              status={eng}
-              activeFilter={selectedEngine === eng.engine}
-              onSelectEngine={onToggleEngine}
-            />
-          ))}
-        </nav>
+          <SidebarSimple size={18} />
+        </button>
+
+        {!sidebarOpen && (
+          <div className="hidden lg:block">
+            <CyfBrandMark compact />
+          </div>
+        )}
+
+        {session ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <h1 className="truncate text-sm font-semibold tracking-tight text-slate-900 sm:text-[15px] dark:text-zinc-100">
+              {session.title}
+            </h1>
+            <div className="hidden shrink-0 items-center gap-1.5 sm:flex">
+              <EngineBadge engine={session.engine} />
+              {session.workspaceName && (
+                <span className="max-w-[140px] truncate text-xs text-slate-400 dark:text-zinc-500">
+                  {session.workspaceName}
+                </span>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="lg:hidden">
+            <CyfBrandMark compact />
+          </div>
+        )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
         {offlineFallback && (
           <span
             title={m.topbar.localSandboxTitle}
-            className="hidden items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-950/60 px-2.5 py-1 font-mono text-[11px] font-medium text-amber-300 md:inline-flex"
+            className="hidden items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 md:inline-flex dark:border-amber-500/35 dark:bg-amber-950/50 dark:text-amber-300"
           >
             {m.topbar.localSandbox}
           </span>
         )}
 
-        <button
-          type="button"
-          onClick={onOpenWatchtowerTab}
-          className={`inline-flex h-8 items-center gap-2 rounded-full border px-3 text-xs font-medium transition-colors whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70 ${
-            activeShareCount > 0
-              ? "border-emerald-500/45 bg-emerald-950/60 text-emerald-200 hover:border-emerald-400"
-              : "border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:border-zinc-700"
-          }`}
-        >
-          <Broadcast
-            size={14}
-            weight={activeShareCount > 0 ? "fill" : "regular"}
-            className={activeShareCount > 0 ? "text-emerald-400" : "text-zinc-400"}
-          />
-          <span>{m.topbar.activeLinks}</span>
-          <span
-            className={`rounded-full px-1.5 py-0.2 font-mono text-[11px] ${
-              activeShareCount > 0
-                ? "bg-emerald-500 text-zinc-950 font-semibold"
-                : "bg-zinc-800 text-zinc-300"
+        {totalShareCount > 0 && (
+          <button
+            type="button"
+            onClick={onOpenWatchtower}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors whitespace-nowrap active:scale-[0.98] ${
+              pendingApprovalCount > 0
+                ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/50 dark:bg-amber-950/60 dark:text-amber-200"
+                : activeShareCount > 0
+                  ? "border-blue-200 bg-blue-50/80 text-blue-700 hover:bg-blue-100/70 dark:border-blue-500/40 dark:bg-blue-950/50 dark:text-blue-300"
+                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
             }`}
           >
-            {activeShareCount}
-          </span>
-        </button>
+            <Broadcast
+              size={14}
+              weight={activeShareCount > 0 ? "fill" : "regular"}
+              className={
+                pendingApprovalCount > 0
+                  ? "text-amber-600 dark:text-amber-400"
+                  : activeShareCount > 0
+                    ? "text-blue-600 dark:text-blue-400"
+                    : "text-slate-400"
+              }
+            />
+            <span>{m.topbar.activeSharesBtn(activeShareCount || totalShareCount)}</span>
+            {pendingApprovalCount > 0 && (
+              <span className="rounded-full bg-amber-500 px-1.5 py-0.2 text-[10px] font-semibold text-white">
+                {pendingApprovalCount}
+              </span>
+            )}
+          </button>
+        )}
 
         {activeGuestUrl && (
-          <>
-            <button
-              type="button"
-              onClick={onToggleSplitPreview}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70 ${
-                splitPreviewOpen
-                  ? "border-emerald-500/60 bg-emerald-500 text-zinc-950 font-semibold"
-                  : "border-zinc-700/90 bg-zinc-900 text-zinc-200 hover:border-zinc-600 hover:bg-zinc-800"
-              }`}
-            >
-              <Columns size={14} weight="bold" />
-              <span>
-                {splitPreviewOpen ? m.topbar.closeSplitPortal : m.topbar.splitGuestPortal}
-              </span>
-            </button>
-
-            <a
-              href={activeGuestUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="hidden h-8 items-center gap-1.5 rounded-lg border border-zinc-700/90 bg-zinc-900 px-2.5 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-600 hover:bg-zinc-800 whitespace-nowrap sm:inline-flex focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
-            >
-              <ArrowSquareOut size={14} />
-              <span>{m.topbar.guestTab}</span>
-            </a>
-          </>
+          <button
+            type="button"
+            onClick={onToggleSplitPreview}
+            className={`hidden h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors whitespace-nowrap active:scale-[0.98] md:inline-flex ${
+              splitPreviewOpen
+                ? "border-slate-900 bg-slate-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            }`}
+          >
+            <Columns size={14} />
+            <span>
+              {splitPreviewOpen ? m.topbar.closeSplitPortal : m.topbar.splitGuestPortal}
+            </span>
+          </button>
         )}
 
         <button
           type="button"
-          onClick={onRescan}
-          disabled={rescanning}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-700/90 bg-zinc-900 px-3 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-600 hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
+          disabled={!session}
+          onClick={onOpenShareModal}
+          className="inline-flex h-8.5 items-center gap-1.5 rounded-full bg-blue-600 px-3.5 text-xs font-medium text-white shadow-xs transition-all hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap active:scale-[0.98] sm:px-4 sm:text-[13px]"
         >
-          <ArrowsClockwise size={14} className={rescanning ? "animate-spin text-emerald-400" : ""} />
-          <span>{m.topbar.rescan}</span>
+          <ShareNetwork size={15} weight="bold" />
+          <span>{m.topbar.shareBtn}</span>
         </button>
 
-        <LanguageSwitchButton />
+        <div className="ml-0.5 flex items-center gap-0.5">
+          <ThemeSwitchButton />
+          <LanguageSwitchButton />
+        </div>
       </div>
     </header>
   );

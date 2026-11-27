@@ -41,16 +41,25 @@ function padCell(text: string, width: number): string {
 function detectDefaultStaticWebDir(): string | undefined {
   const thisDir = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    path.resolve(thisDir, "../web-dist"),
     path.resolve(process.cwd(), "apps/web/dist"),
     path.resolve(thisDir, "../../../apps/web/dist"),
+    path.resolve(thisDir, "../web-dist"),
   ];
+  let bestDir: string | undefined;
+  let bestMtime = -1;
   for (const candidate of candidates) {
-    if (fs.existsSync(path.join(candidate, "index.html"))) {
-      return candidate;
+    const indexHtml = path.join(candidate, "index.html");
+    try {
+      const stat = fs.statSync(indexHtml);
+      if (stat.isFile() && stat.mtimeMs > bestMtime) {
+        bestMtime = stat.mtimeMs;
+        bestDir = candidate;
+      }
+    } catch {
+      // Candidate does not exist
     }
   }
-  return undefined;
+  return bestDir;
 }
 
 function printHelp(io: CliIoStreams): void {

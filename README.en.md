@@ -13,7 +13,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](./LICENSE)
 [![Engines](https://img.shields.io/badge/Native%20Engines-Claude%20Code%20%7C%20Codex%20%7C%20OpenCode%20%7C%20Dsh%20%7C%20CodeBuddy-10b981.svg)](#4-native-local-session-discovery-matrix)
 
-[中文文档 (README.md)](./README.md) · [Architecture Blueprint](./docs/05-opensource-blueprint.md) · [Full Research Report](./docs/REPORT.md) · [Contributing](./CONTRIBUTING.md)
+[中文文档 (README.md)](./README.md) · [Architecture Blueprint](./docs/05-opensource-blueprint.md) · [Contributing](./CONTRIBUTING.md)
 
 <br />
 
@@ -73,16 +73,12 @@ cyf ls --engine claude-code --query webhook    # Filter discovered local session
 
 ### Step 1: Open CYF Studio
 After running `npx cyfsh` (or `cyf start`), open **`http://127.0.0.1:4780`** in your browser.
-> Both Owner Studio and Colleague Portal auto-detect your browser locale and include a **`中文 / EN`** toggle in the top bar (as well as `?lang=en` / `?lang=zh` URL overrides).
+> Defaults to a clean, light conversational layout with one-click Light/Dark appearance and **`中文 / EN`** switching in the top bar.
 
-### Step 2: Select a Session & Mint an Ephemeral Link
-1. Pick any auto-discovered session from **Claude Code**, **Codex**, **OpenCode**, **Dsh**, or **CodeBuddy** in **Local Native Sessions** (5 realistic cross-engine sample sessions are included automatically if your disk has no history yet).
-2. Choose a **Context Slicing Mode** on the right:
-   - **Mode A · Blind Spec Capsule (Default)**: Colleague sees zero prior chat history; a clean shadow session receives your reviewed spec summary.
-   - **Mode B · Cherry-Pick Slice**: Check specific messages in the center timeline to share as read-only context excerpts.
-   - **Mode C · Native Full Fork**: Invoke native `--fork-session` / `thread/fork` for trusted engineering peers.
-   - **Mode D · Clean Room Interview**: Fresh zero-context requirements discovery session.
-3. Click **Mint CYF Link** and send the generated `/s/<shareId>#<secret>` link to your colleague (or click **Split Guest Portal** in the top bar to test side-by-side).
+### Step 2: Select a Session & Create a Share Link
+1. Pick any auto-discovered session in the left sidebar (**Claude Code**, **Codex**, **OpenCode**, **Dsh**, or **CodeBuddy**).
+2. Click **Share with Teammate** in the top right and choose what your teammate can see (**Hide History** by default, **Selected Messages Only**, or **Full Conversation**; optional passcode, turn cap, and context brief are tucked neatly under **More options**).
+3. Click **Create Share Link** and send the generated `/s/<shareId>#<secret>` link to your teammate (or click **Preview Teammate View** to test side-by-side).
    > **Sharing across machines**: On the same LAN, start with `cyf start --host 0.0.0.0 --port 4780` and share your LAN IP URL. For remote teammates without VPN, run `cloudflared tunnel --url http://127.0.0.1:4780` (or `tailscale funnel 4780`) — the `#secret` fragment stays client-side and never hits proxy access logs.
 
 ### Step 3: Colleague Chats Directly ("Chat Yourself")
