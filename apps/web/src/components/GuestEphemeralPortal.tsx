@@ -58,13 +58,9 @@ export function GuestEphemeralPortal({
     resolveAndCacheGuestSecret(shareId, initialSecret),
   );
   const [publicMeta, setPublicMeta] = useState<GuestSharePublicMeta | null>(null);
+  const [metaLoaded, setMetaLoaded] = useState(false);
   const [guestToken, setGuestToken] = useState(() => loadGuestSessionAuth(shareId).token);
-  const [guestName, setGuestName] = useState(() => {
-    const saved = loadGuestSessionAuth(shareId).guestName;
-    if (saved) return saved;
-    const paramGuest = new URLSearchParams(window.location.search).get("guest");
-    return paramGuest ? paramGuest.trim() : "";
-  });
+  const defaultActorLabel = locale === "zh-CN" ? "访客" : "Guest";
   const [passcode, setPasscode] = useState("");
   const [forceShowPasscode, setForceShowPasscode] = useState(false);
   const [bootstrap, setBootstrap] = useState<GuestBootstrapView | null>(null);
@@ -86,8 +82,9 @@ export function GuestEphemeralPortal({
     setSecret(resolved);
     const saved = loadGuestSessionAuth(shareId);
     setGuestToken(saved.token);
-    if (saved.guestName) setGuestName(saved.guestName);
     setBootstrap(null);
+    setMetaLoaded(false);
+    autoJoinAttemptedRef.current = false;
     setSessionRevoked(false);
     setAuthError(null);
   }, [shareId, initialSecret]);
@@ -99,13 +96,21 @@ export function GuestEphemeralPortal({
 
   useEffect(() => {
     let active = true;
-    void fetchGuestPublicMeta(shareId).then((meta) => {
-      if (!active || !meta) return;
-      setPublicMeta(meta);
-      if (meta.status === "REVOKED" || meta.status === "MERGED" || meta.status === "ARCHIVED") {
-        setSessionRevoked(true);
-      }
-    });
+    void fetchGuestPublicMeta(shareId)
+      .then((meta) => {
+        if (!active) return;
+        if (meta) {
+          setPublicMeta(meta);
+          if (meta.status === "REVOKED" || meta.status === "MERGED" || meta.status === "ARCHIVED") {
+            setSessionRevoked(true);
+          }
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setMetaLoaded(true);
+        }
+      });
     return () => {
       active = false;
     };
@@ -180,14 +185,10 @@ export function GuestEphemeralPortal({
     e.preventDefault();
     setAuthError(null);
     const cleanName = isSelfRemote
-      ? (guestName.trim() || publicMeta?.hostDisplayName || "Owner")
-      : guestName.trim();
+      ? (locale === "zh-CN" ? "本人远程" : "Owner")
+      : defaultActorLabel;
     const cleanSecret = secret.trim();
 
-    if (!cleanName) {
-      setAuthError(m.guest.errEnterName);
-      return;
-    }
     if (cleanSecret.length < 8) {
       setAuthError(m.guest.errMissingSecret);
       return;
@@ -228,22 +229,16 @@ export function GuestEphemeralPortal({
   const autoJoinAttemptedRef = useRef(false);
 
   useEffect(() => {
-    if (autoJoinAttemptedRef.current || guestToken || sessionRevoked) return;
-    const params = new URLSearchParams(window.location.search);
-    const explicitAutoJoin = params.get("join") === "1";
-    const selfPasswordlessAutoJoin =
-      Boolean(publicMeta) &&
-      (publicMeta?.audience === "SELF_REMOTE" ||
-        publicMeta?.permissionTier === "TIER_3_SELF_OWNER") &&
-      !publicMeta?.requirePasscode;
+    if (!metaLoaded || autoJoinAttemptedRef.current || guestToken || sessionRevoked) return;
+    const needsPasscode = Boolean(publicMeta?.requirePasscode) || forceShowPasscode;
+    if (needsPasscode) return;
 
-    if (!explicitAutoJoin && !selfPasswordlessAutoJoin) return;
-
-    const cleanName = selfPasswordlessAutoJoin
-      ? (guestName.trim() || publicMeta?.hostDisplayName || "Owner")
-      : guestName.trim();
     const cleanSecret = secret.trim();
-    if (!cleanName || cleanSecret.length < 8) return;
+    if (cleanSecret.length < 8) return;
+
+    const cleanName = isSelfRemote
+      ? (locale === "zh-CN" ? "本人远程" : "Owner")
+      : defaultActorLabel;
 
     autoJoinAttemptedRef.current = true;
     setJoining(true);
@@ -256,13 +251,30 @@ export function GuestEphemeralPortal({
         setGuestToken(resp.guestToken);
         setBootstrap(resp.bootstrap);
       })
-      .catch(() => {
-        // Leave manual Join card visible if auto-join fails
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : m.guest.errJoinFallback;
+        if (msg.toLowerCase().includes("passcode")) {
+          setForceShowPasscode(true);
+        } else {
+          setAuthError(msg);
+        }
       })
       .finally(() => {
         setJoining(false);
       });
-  }, [guestName, guestToken, publicMeta, secret, sessionRevoked, shareId]);
+  }, [
+    defaultActorLabel,
+    forceShowPasscode,
+    guestToken,
+    isSelfRemote,
+    locale,
+    m.guest.errJoinFallback,
+    metaLoaded,
+    publicMeta,
+    secret,
+    sessionRevoked,
+    shareId,
+  ]);
 
   const submitMessage = async (contentText: string) => {
     const clean = contentText.trim();
@@ -275,7 +287,9 @@ export function GuestEphemeralPortal({
     const optimisticUser: GuestTurnMessage = {
       id: `opt_${Date.now()}`,
       role: "guest",
-      guestName: guestName || m.guest.colleagueFallback,
+      guestName: isSelfRemote
+        ? (locale === "zh-CN" ? "本人远程" : "Owner")
+        : defaultActorLabel,
       content: clean,
       createdAt: new Date().toISOString(),
     };
@@ -425,6 +439,26 @@ export function GuestEphemeralPortal({
   if (!bootstrap) {
     const showSecretInput = initialSecret.trim().length === 0 && secret.trim().length < 8;
     const requirePasscode = Boolean(publicMeta?.requirePasscode) || forceShowPasscode;
+    const waitingAutoEnter =
+      (!metaLoaded || joining) && !requirePasscode && !showSecretInput && !authError;
+
+    if (waitingAutoEnter) {
+      return (
+        <div
+          className={`flex flex-col bg-[#f7f8fa] text-slate-900 dark:bg-zinc-950 dark:text-zinc-100 ${
+            embedded ? "h-full" : "min-h-[100dvh]"
+          }`}
+        >
+          {renderMinimalHeader()}
+          <div className="flex flex-1 items-center justify-center p-6">
+            <div className="flex items-center gap-2.5 text-xs font-medium text-slate-500 dark:text-zinc-400">
+              <Sparkle size={16} weight="fill" className="animate-pulse text-blue-600 dark:text-blue-400" />
+              <span>{m.guest.verifyingBtn}</span>
+            </div>
+          </div>
+        </div>
+      );
+    }
 
     return (
       <div
@@ -439,10 +473,14 @@ export function GuestEphemeralPortal({
             initial={reduceMotion ? false : { opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ type: "spring", stiffness: 340, damping: 30 }}
-            className="w-full max-w-[400px] rounded-2xl bg-white p-7 shadow-sm ring-1 ring-slate-200/80 dark:bg-zinc-900 dark:ring-zinc-800"
+            className="w-full max-w-[380px] rounded-2xl bg-white p-7 shadow-sm ring-1 ring-slate-200/80 dark:bg-zinc-900 dark:ring-zinc-800"
           >
             <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-xs">
-              <ChatCircleDots size={22} weight="fill" />
+              {requirePasscode ? (
+                <LockKey size={20} weight="fill" />
+              ) : (
+                <ChatCircleDots size={22} weight="fill" />
+              )}
             </div>
 
             <h1 className="mt-4 text-lg font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
@@ -451,36 +489,10 @@ export function GuestEphemeralPortal({
                 : (publicMeta?.topic ?? m.guest.defaultTopic)}
             </h1>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-500 dark:text-zinc-400">
-              {isSelfRemote
-                ? m.guest.selfPasscodeDesc
-                : publicMeta?.hostDisplayName
-                  ? m.guest.invitedBy(publicMeta.hostDisplayName)
-                  : m.guest.verifyInviteDesc}
+              {isSelfRemote ? m.guest.selfPasscodeDesc : m.guest.verifyInviteDesc}
             </p>
 
             <form onSubmit={(e) => void handleJoin(e)} className="mt-5 space-y-3.5">
-              {!isSelfRemote && (
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="guest-name-input"
-                    className="block text-xs font-medium text-slate-700 dark:text-zinc-300"
-                  >
-                    {m.guest.yourNameLabel}
-                  </label>
-                  <input
-                    id="guest-name-input"
-                    type="text"
-                    required
-                    autoFocus={!embedded}
-                    maxLength={48}
-                    value={guestName}
-                    onChange={(e) => setGuestName(e.target.value)}
-                    placeholder={m.guest.yourNamePlaceholder}
-                    className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/15 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
-                  />
-                </div>
-              )}
-
               {requirePasscode && (
                 <div className="space-y-1.5">
                   <label
@@ -494,6 +506,7 @@ export function GuestEphemeralPortal({
                     id="guest-passcode-input"
                     type="password"
                     required
+                    autoFocus={!embedded}
                     value={passcode}
                     onChange={(e) => setPasscode(e.target.value)}
                     placeholder={m.guest.enterPasscodePlaceholder}
@@ -590,7 +603,7 @@ export function GuestEphemeralPortal({
         embedded ? "h-full" : "min-h-[100dvh]"
       }`}
     >
-      {renderMinimalHeader(bootstrap.topic, bootstrap.hostDisplayName, headerRightMeta)}
+      {renderMinimalHeader(bootstrap.topic, undefined, headerRightMeta)}
 
       <main className="flex-1 overflow-x-hidden overflow-y-auto">
         <div className="mx-auto flex w-full max-w-3xl flex-col space-y-6 px-4 pt-6 pb-8 sm:px-6">
@@ -685,7 +698,7 @@ export function GuestEphemeralPortal({
                     <MarkdownRenderer content={turn.content} />
                   </div>
                   <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-slate-400 dark:text-zinc-500">
-                    <span>{turn.guestName ?? (guestName || m.guest.youFallback)}</span>
+                    <span>{m.guest.youFallback}</span>
                     <span>·</span>
                     <time>{formatClockTime(turn.createdAt)}</time>
                   </div>

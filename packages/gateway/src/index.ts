@@ -34,6 +34,7 @@ export {
 export {
   createCYFGateway,
   GATEWAY_VERSION,
+  listLocalLanUrls,
   startCyfGatewayServer,
   type CYFGatewayInstance,
   type CYFGatewayOptions,

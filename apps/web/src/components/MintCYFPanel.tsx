@@ -16,7 +16,9 @@ import {
   Columns,
   DeviceMobile,
   Globe,
+  Key,
   ListChecks,
+  LockKey,
   ShareNetwork,
   Users,
   X,
@@ -31,8 +33,6 @@ import {
 } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { CopyActionButton } from "./BrandAndBadges";
-
-const HOST_NAME_STORAGE_KEY = "cyf:host-name";
 
 const PRIMARY_MODES: readonly ContextMode[] = [
   "MODE_A_BLIND_CAPSULE",
@@ -54,6 +54,8 @@ export interface MintCYFPanelProps {
   open: boolean;
   onClose: () => void;
   initialAudience?: ShareAudience;
+  defaultShareOrigin?: string;
+  onShareOriginChange?: (origin: string) => void;
   session: DiscoveredSessionDetail | null;
   contextMode: ContextMode;
   onContextModeChange: (mode: ContextMode) => void;
@@ -74,6 +76,8 @@ export function MintCYFPanel({
   open,
   onClose,
   initialAudience = "TEAMMATE",
+  defaultShareOrigin = "",
+  onShareOriginChange,
   session,
   contextMode,
   onContextModeChange,
@@ -98,15 +102,6 @@ export function MintCYFPanel({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [topicOverride, setTopicOverride] = useState<string | null>(null);
   const [lastSessionId, setLastSessionId] = useState<string | null>(session?.id ?? null);
-  const [hostDisplayName, setHostDisplayName] = useState<string>(() => {
-    try {
-      const saved = window.localStorage.getItem(HOST_NAME_STORAGE_KEY);
-      if (saved && saved.trim().length > 0) return saved;
-    } catch {
-      // Ignore
-    }
-    return locale === "zh-CN" ? "陈工" : "Alex";
-  });
   const [permissionTier, setPermissionTier] = useState<PermissionTier>("TIER_1_DISCUSS_AND_DRAFT");
   const [maxTurns, setMaxTurns] = useState(20);
   const [ttlMinutes, setTtlMinutes] = useState(120);
@@ -136,10 +131,19 @@ export function MintCYFPanel({
       setStep("form");
       setValidationError(null);
       applyAudiencePreset(initialAudience);
+      const saved = loadSavedPublicOrigin();
+      if (saved) {
+        setPublicOrigin(saved);
+      } else if (defaultShareOrigin) {
+        setPublicOrigin(defaultShareOrigin);
+      }
       void fetchOwnerNetworkInfo().then((info) => {
         setNetworkInfo(info);
-        if (info.publicBaseUrl && !loadSavedPublicOrigin()) {
-          setPublicOrigin(info.publicBaseUrl);
+        const latestSaved = loadSavedPublicOrigin();
+        const autoOrigin = latestSaved || info.publicBaseUrl || info.preferredOrigin || "";
+        if (autoOrigin) {
+          setPublicOrigin(autoOrigin);
+          onShareOriginChange?.(autoOrigin);
         }
       });
     }
@@ -165,20 +169,15 @@ export function MintCYFPanel({
     contextMode === "MODE_D_CLEAN_INTERVIEW" ? "MODE_A_BLIND_CAPSULE" : contextMode;
   const isSelfRemote = audience === "SELF_REMOTE";
 
-  const handleHostNameChange = (val: string) => {
-    setHostDisplayName(val);
-    try {
-      if (val.trim().length > 0) {
-        window.localStorage.setItem(HOST_NAME_STORAGE_KEY, val.trim());
-      }
-    } catch {
-      // Ignore
-    }
-  };
-
   const handlePublicOriginChange = (val: string) => {
     setPublicOrigin(val);
     savePublicOrigin(val);
+    onShareOriginChange?.(val);
+  };
+
+  const generateRandomPasscode = () => {
+    const code = String(Math.floor(1000 + Math.random() * 9000));
+    setPasscode(code);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -194,7 +193,6 @@ export function MintCYFPanel({
       setValidationError(m.mint.errTopicShort);
       return;
     }
-    const cleanHost = hostDisplayName.trim() || (locale === "zh-CN" ? "发起人" : "Owner");
     if (!isSelfRemote && normalizedMode === "MODE_B_CHERRY_PICK" && selectedMessageIds.length === 0) {
       setValidationError(m.mint.errPickMessage);
       return;
@@ -204,7 +202,7 @@ export function MintCYFPanel({
     const req: CreateShareRequest = {
       discoveredSessionId: session.id,
       topic: cleanTopic.slice(0, 160),
-      hostDisplayName: cleanHost.slice(0, 64),
+      hostDisplayName: locale === "zh-CN" ? "发起人" : "Host",
       audience,
       contextMode: effectiveContextMode,
       selectedMessageIds: effectiveContextMode === "MODE_B_CHERRY_PICK" ? selectedMessageIds : [],
@@ -231,7 +229,10 @@ export function MintCYFPanel({
     !isSelfRemote &&
     (normalizedMode === "MODE_A_BLIND_CAPSULE" || normalizedMode === "MODE_B_CHERRY_PICK");
 
-  const finalDisplayUrl = mintedUrl ? rewriteShareUrlOrigin(mintedUrl, publicOrigin) : null;
+  const resolvedOrigin =
+    publicOrigin.trim() || networkInfo.publicBaseUrl || networkInfo.preferredOrigin || "";
+  const finalDisplayUrl = mintedUrl ? rewriteShareUrlOrigin(mintedUrl, resolvedOrigin) : null;
+
   const modalTitle =
     step === "ready"
       ? isSelfRemote
@@ -297,6 +298,14 @@ export function MintCYFPanel({
                     {finalDisplayUrl}
                   </div>
 
+                  {passcode.trim().length > 0 && (
+                    <div className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs text-slate-700 ring-1 ring-slate-200/80 dark:bg-zinc-900 dark:text-zinc-200 dark:ring-zinc-800">
+                      <LockKey size={14} className="text-blue-600 dark:text-blue-400" />
+                      <span>{m.guest.sessionPasscode}:</span>
+                      <span className="font-mono font-semibold">{passcode.trim()}</span>
+                    </div>
+                  )}
+
                   <div className="space-y-1.5">
                     <label
                       htmlFor="ready-public-origin"
@@ -313,6 +322,24 @@ export function MintCYFPanel({
                       placeholder={m.mint.publicUrlPlaceholder}
                       className="h-8.5 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                     />
+                    {networkInfo.lanUrls.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        {networkInfo.lanUrls.slice(0, 3).map((lanUrl) => (
+                          <button
+                            key={lanUrl}
+                            type="button"
+                            onClick={() => handlePublicOriginChange(lanUrl)}
+                            className={`rounded-lg border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                              publicOrigin === lanUrl
+                                ? "border-blue-400 bg-blue-50 text-blue-700 dark:border-blue-500/60 dark:bg-blue-950/60 dark:text-blue-300"
+                                : "border-slate-200 bg-white text-slate-600 hover:border-blue-300 hover:text-blue-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
+                            }`}
+                          >
+                            {lanUrl}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -409,99 +436,8 @@ export function MintCYFPanel({
                   </div>
 
                   {isSelfRemote ? (
-                    <div className="space-y-3.5">
-                      <div className="rounded-xl border border-blue-200/80 bg-blue-50/50 p-3.5 text-xs leading-relaxed text-blue-900 dark:border-blue-500/35 dark:bg-blue-950/30 dark:text-blue-200">
-                        {m.mint.selfPresetSummary}
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <label
-                          htmlFor="mint-public-origin"
-                          className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-zinc-300"
-                        >
-                          <Globe size={14} className="text-blue-600 dark:text-blue-400" />
-                          <span>{m.mint.publicUrlLabel}</span>
-                        </label>
-                        <input
-                          id="mint-public-origin"
-                          type="text"
-                          value={publicOrigin}
-                          onChange={(e) => handlePublicOriginChange(e.target.value)}
-                          placeholder={m.mint.publicUrlPlaceholder}
-                          className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/15 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                        />
-                        {networkInfo.lanUrls.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                            {networkInfo.lanUrls.slice(0, 3).map((lanUrl) => (
-                              <button
-                                key={lanUrl}
-                                type="button"
-                                onClick={() => handlePublicOriginChange(lanUrl)}
-                                className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-600 hover:border-blue-300 hover:text-blue-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
-                              >
-                                {lanUrl}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        <p className="text-[11px] leading-relaxed text-slate-400 dark:text-zinc-500">
-                          {m.mint.publicUrlHint}
-                        </p>
-                      </div>
-
-                      <div className="grid grid-cols-3 gap-2">
-                        <div className="space-y-1">
-                          <label
-                            htmlFor="self-passcode"
-                            className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400"
-                          >
-                            {m.mint.passcodeLabel}
-                          </label>
-                          <input
-                            id="self-passcode"
-                            type="text"
-                            maxLength={32}
-                            value={passcode}
-                            onChange={(e) => setPasscode(e.target.value)}
-                            placeholder={m.mint.passcodePlaceholder}
-                            className="h-9 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label
-                            htmlFor="self-max-turns"
-                            className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400"
-                          >
-                            {m.mint.maxTurnsLabel}
-                          </label>
-                          <input
-                            id="self-max-turns"
-                            type="number"
-                            min={1}
-                            max={500}
-                            value={maxTurns}
-                            onChange={(e) => setMaxTurns(Number(e.target.value))}
-                            className="h-9 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label
-                            htmlFor="self-ttl"
-                            className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400"
-                          >
-                            {m.mint.ttlLabel}
-                          </label>
-                          <input
-                            id="self-ttl"
-                            type="number"
-                            min={5}
-                            max={10080}
-                            value={ttlMinutes}
-                            onChange={(e) => setTtlMinutes(Number(e.target.value))}
-                            className="h-9 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                          />
-                        </div>
-                      </div>
+                    <div className="rounded-xl border border-blue-200/80 bg-blue-50/50 p-3.5 text-xs leading-relaxed text-blue-900 dark:border-blue-500/35 dark:bg-blue-950/30 dark:text-blue-200">
+                      {m.mint.selfPresetSummary}
                     </div>
                   ) : (
                     <div className="space-y-2">
@@ -589,6 +525,74 @@ export function MintCYFPanel({
                     </div>
                   )}
 
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="mint-passcode-main"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-zinc-300"
+                      >
+                        <LockKey size={14} className="text-slate-400" />
+                        <span>{m.mint.passcodeLabel}</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={generateRandomPasscode}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
+                      >
+                        <Key size={12} />
+                        <span>{locale === "zh-CN" ? "随机 4 位密码" : "Random 4-digit"}</span>
+                      </button>
+                    </div>
+                    <input
+                      id="mint-passcode-main"
+                      type="text"
+                      maxLength={32}
+                      value={passcode}
+                      onChange={(e) => setPasscode(e.target.value)}
+                      placeholder={m.mint.passcodePlaceholder}
+                      className="h-9.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/15 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="mint-public-origin"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-zinc-300"
+                    >
+                      <Globe size={14} className="text-blue-600 dark:text-blue-400" />
+                      <span>{m.mint.publicUrlLabel}</span>
+                    </label>
+                    <input
+                      id="mint-public-origin"
+                      type="text"
+                      value={publicOrigin}
+                      onChange={(e) => handlePublicOriginChange(e.target.value)}
+                      placeholder={m.mint.publicUrlPlaceholder}
+                      className="h-9.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/15 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    />
+                    {networkInfo.lanUrls.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        {networkInfo.lanUrls.slice(0, 3).map((lanUrl) => (
+                          <button
+                            key={lanUrl}
+                            type="button"
+                            onClick={() => handlePublicOriginChange(lanUrl)}
+                            className={`rounded-lg border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                              publicOrigin === lanUrl
+                                ? "border-blue-400 bg-blue-50 text-blue-700 dark:border-blue-500/60 dark:bg-blue-950/60 dark:text-blue-300"
+                                : "border-slate-200 bg-slate-50 text-slate-600 hover:border-blue-300 hover:text-blue-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
+                            }`}
+                          >
+                            {lanUrl}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <p className="text-[11px] leading-relaxed text-slate-400 dark:text-zinc-500">
+                      {m.mint.publicUrlHint}
+                    </p>
+                  </div>
+
                   <div>
                     <button
                       type="button"
@@ -601,43 +605,6 @@ export function MintCYFPanel({
 
                     {showAdvanced && (
                       <div className="mt-3 space-y-3.5 rounded-2xl border border-slate-200/80 bg-[#f7f8fa] p-4 dark:border-zinc-800 dark:bg-zinc-950/70">
-                        <div className="space-y-1">
-                          <label
-                            htmlFor="mint-host"
-                            className="block text-xs font-medium text-slate-700 dark:text-zinc-300"
-                          >
-                            {m.mint.hostLabel}
-                          </label>
-                          <input
-                            id="mint-host"
-                            type="text"
-                            maxLength={64}
-                            value={hostDisplayName}
-                            onChange={(e) => handleHostNameChange(e.target.value)}
-                            placeholder={m.mint.hostPlaceholder}
-                            className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                          />
-                        </div>
-
-                        {!isSelfRemote && (
-                          <div className="space-y-1">
-                            <label
-                              htmlFor="teammate-public-origin"
-                              className="block text-xs font-medium text-slate-700 dark:text-zinc-300"
-                            >
-                              {m.mint.publicUrlLabel}
-                            </label>
-                            <input
-                              id="teammate-public-origin"
-                              type="text"
-                              value={publicOrigin}
-                              onChange={(e) => handlePublicOriginChange(e.target.value)}
-                              placeholder={m.mint.publicUrlPlaceholder}
-                              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                            />
-                          </div>
-                        )}
-
                         <div className="space-y-1.5">
                           <span className="block text-xs font-medium text-slate-700 dark:text-zinc-300">
                             {m.mint.tierHeading}
@@ -667,63 +634,43 @@ export function MintCYFPanel({
                           </div>
                         </div>
 
-                        {!isSelfRemote && (
-                          <div className="grid grid-cols-3 gap-2">
-                            <div className="space-y-1">
-                              <label
-                                htmlFor="mint-max-turns"
-                                className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400"
-                              >
-                                {m.mint.maxTurnsLabel}
-                              </label>
-                              <input
-                                id="mint-max-turns"
-                                type="number"
-                                min={1}
-                                max={500}
-                                value={maxTurns}
-                                onChange={(e) => setMaxTurns(Number(e.target.value))}
-                                className="h-8.5 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                              />
-                            </div>
-
-                            <div className="space-y-1">
-                              <label
-                                htmlFor="mint-ttl"
-                                className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400"
-                              >
-                                {m.mint.ttlLabel}
-                              </label>
-                              <input
-                                id="mint-ttl"
-                                type="number"
-                                min={5}
-                                max={10080}
-                                value={ttlMinutes}
-                                onChange={(e) => setTtlMinutes(Number(e.target.value))}
-                                className="h-8.5 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                              />
-                            </div>
-
-                            <div className="space-y-1">
-                              <label
-                                htmlFor="mint-passcode"
-                                className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400"
-                              >
-                                {m.mint.passcodeLabel}
-                              </label>
-                              <input
-                                id="mint-passcode"
-                                type="text"
-                                maxLength={32}
-                                value={passcode}
-                                onChange={(e) => setPasscode(e.target.value)}
-                                placeholder={m.mint.passcodePlaceholder}
-                                className="h-8.5 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500"
-                              />
-                            </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="space-y-1">
+                            <label
+                              htmlFor="mint-max-turns"
+                              className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400"
+                            >
+                              {m.mint.maxTurnsLabel}
+                            </label>
+                            <input
+                              id="mint-max-turns"
+                              type="number"
+                              min={1}
+                              max={500}
+                              value={maxTurns}
+                              onChange={(e) => setMaxTurns(Number(e.target.value))}
+                              className="h-8.5 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                            />
                           </div>
-                        )}
+
+                          <div className="space-y-1">
+                            <label
+                              htmlFor="mint-ttl"
+                              className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400"
+                            >
+                              {m.mint.ttlLabel}
+                            </label>
+                            <input
+                              id="mint-ttl"
+                              type="number"
+                              min={5}
+                              max={10080}
+                              value={ttlMinutes}
+                              onChange={(e) => setTtlMinutes(Number(e.target.value))}
+                              className="h-8.5 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                            />
+                          </div>
+                        </div>
 
                         {showCapsuleEditor && (
                           <div className="space-y-1.5">

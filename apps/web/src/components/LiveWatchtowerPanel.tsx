@@ -46,6 +46,7 @@ export interface LiveWatchtowerPanelProps {
   snapshot: WatchtowerSnapshot | null;
   loading: boolean;
   latestSecretUrl: string | null;
+  preferredOrigin?: string;
   splitPreviewOpen: boolean;
   onToggleSplitPreview: () => void;
   onRevoke: () => Promise<void>;
@@ -219,6 +220,7 @@ export function LiveWatchtowerPanel({
   snapshot,
   loading,
   latestSecretUrl,
+  preferredOrigin,
   splitPreviewOpen,
   onToggleSplitPreview,
   onRevoke,
@@ -256,7 +258,12 @@ export function LiveWatchtowerPanel({
   const resolvedShareUrl = share
     ? latestSecretUrl && latestSecretUrl.includes(share.shareId)
       ? latestSecretUrl
-      : buildFullShareUrl(share.shareId, `/s/${share.shareId}`, getOwnerShareSecret(share.shareId))
+      : buildFullShareUrl(
+          share.shareId,
+          `/s/${share.shareId}`,
+          getOwnerShareSecret(share.shareId),
+          preferredOrigin,
+        )
     : null;
 
   const isClosed =

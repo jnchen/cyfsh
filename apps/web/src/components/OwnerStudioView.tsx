@@ -15,6 +15,7 @@ import type {
 import {
   createOwnerShare,
   decidePendingApproval,
+  fetchOwnerNetworkInfo,
   fetchOwnerShares,
   fetchSessionDetail,
   fetchWatchtowerSnapshot,
@@ -24,7 +25,11 @@ import {
   streamDiscoveryOverview,
   subscribeWatchtowerStream,
 } from "../lib/api";
-import { buildFullShareUrl, getOwnerShareSecret } from "../lib/format";
+import {
+  buildFullShareUrl,
+  getOwnerShareSecret,
+  loadSavedPublicOrigin,
+} from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { GuestEphemeralPortal } from "./GuestEphemeralPortal";
 import { LiveWatchtowerPanel } from "./LiveWatchtowerPanel";
@@ -88,6 +93,9 @@ export function OwnerStudioView() {
   const [watchtowerSnapshot, setWatchtowerSnapshot] = useState<WatchtowerSnapshot | null>(null);
   const [watchtowerLoading, setWatchtowerLoading] = useState(false);
   const [latestMintedUrl, setLatestMintedUrl] = useState<string | null>(null);
+  const [preferredShareOrigin, setPreferredShareOrigin] = useState<string>(() =>
+    loadSavedPublicOrigin(),
+  );
   const [minting, setMinting] = useState(false);
   const [mintError, setMintError] = useState<string | null>(null);
 
@@ -162,6 +170,13 @@ export function OwnerStudioView() {
 
   useEffect(() => {
     void loadDiscoveryAndShares(false);
+    void fetchOwnerNetworkInfo().then((info) => {
+      const saved = loadSavedPublicOrigin();
+      const autoOrigin = saved || info.publicBaseUrl || info.preferredOrigin || "";
+      if (autoOrigin) {
+        setPreferredShareOrigin(autoOrigin);
+      }
+    });
   }, [loadDiscoveryAndShares]);
 
   useEffect(() => {
@@ -300,8 +315,9 @@ export function OwnerStudioView() {
       currentSessionShareId,
       `/s/${currentSessionShareId}`,
       currentSessionGuestSecret,
+      preferredShareOrigin,
     );
-  }, [currentSessionShareId, currentSessionGuestSecret, latestMintedUrl]);
+  }, [currentSessionShareId, currentSessionGuestSecret, latestMintedUrl, preferredShareOrigin]);
 
   const syncShareSelectionForSession = useCallback(
     (nextSessionId: string | null) => {
@@ -443,6 +459,7 @@ export function OwnerStudioView() {
         created.share.shareId,
         created.shareUrlPath,
         created.ephemeralSecret,
+        preferredShareOrigin,
       );
       setLatestMintedUrl(fullUrl);
       setShares((prev) => [
@@ -652,6 +669,8 @@ export function OwnerStudioView() {
         open={shareModalOpen}
         onClose={() => setShareModalOpen(false)}
         initialAudience={shareModalAudience}
+        defaultShareOrigin={preferredShareOrigin}
+        onShareOriginChange={setPreferredShareOrigin}
         session={sessionDetail}
         contextMode={contextMode}
         onContextModeChange={setContextMode}
@@ -685,6 +704,7 @@ export function OwnerStudioView() {
         snapshot={watchtowerSnapshot}
         loading={watchtowerLoading}
         latestSecretUrl={latestMintedUrl}
+        preferredOrigin={preferredShareOrigin}
         splitPreviewOpen={splitPreviewOpen && activeShareId === currentSessionShareId}
         onToggleSplitPreview={handleToggleSplitFromWatchtower}
         onRevoke={handleRevoke}

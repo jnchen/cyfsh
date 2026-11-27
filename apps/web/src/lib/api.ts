@@ -113,6 +113,7 @@ export interface DiscoveryOverviewResult {
 
 export interface OwnerNetworkInfo {
   publicBaseUrl?: string;
+  preferredOrigin?: string;
   bindHostname?: string;
   port?: number;
   lanUrls: string[];
@@ -126,6 +127,10 @@ export async function fetchOwnerNetworkInfo(): Promise<OwnerNetworkInfo> {
         publicBaseUrl:
           typeof raw.publicBaseUrl === "string" && raw.publicBaseUrl.trim().length > 0
             ? raw.publicBaseUrl.trim()
+            : undefined,
+        preferredOrigin:
+          typeof raw.preferredOrigin === "string" && raw.preferredOrigin.trim().length > 0
+            ? raw.preferredOrigin.trim()
             : undefined,
         bindHostname: typeof raw.bindHostname === "string" ? raw.bindHostname : undefined,
         port: typeof raw.port === "number" ? raw.port : undefined,

@@ -294,7 +294,7 @@ export interface GuestBootstrapView {
 export const GuestAuthRequestSchema = z.object({
   secret: z.string().min(8),
   passcode: z.string().optional(),
-  guestName: z.string().min(1).max(48),
+  guestName: z.string().min(1).max(48).default("访客"),
 });
 export type GuestAuthRequest = z.infer<typeof GuestAuthRequestSchema>;
 

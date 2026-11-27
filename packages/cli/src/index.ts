@@ -90,11 +90,11 @@ function printHelp(io: CliIoStreams): void {
   io.stdout(`CYF v${CLI_VERSION} — Chat Yourself: stop playing human middleman with your AI`);
   io.stdout("");
   io.stdout("Usage:");
-  io.stdout("  npx cyfsh [start] [--port 4780] [--host 127.0.0.1] [--public-url <url>]  Start CYF in background");
+  io.stdout("  npx cyfsh [start] [--port 4780] [--host 0.0.0.0] [--public-url <url>]    Start CYF in background");
   io.stdout("  cyf start [--port 4780] [--host 0.0.0.0] [--public-url <url>] [-f]       Start background or foreground service");
   io.stdout("  cyf status [--json]                                       Show running status, PID, URL & active shares");
   io.stdout("  cyf stop                                                  Gracefully stop the background CYF service");
-  io.stdout("  cyf restart [--port 4780] [--host 127.0.0.1]              Restart the background CYF service");
+  io.stdout("  cyf restart [--port 4780] [--host 0.0.0.0]                Restart the background CYF service");
   io.stdout("  cyf logs [-n 40] [-f|--follow]                            View or tail background daemon logs");
   io.stdout("  cyf ls [--engine <id>] [--query <text>]                   List discovered local Coding Agent sessions");
   io.stdout("  cyf doctor                                                Inspect installed Agent CLIs & session storage");
@@ -287,11 +287,13 @@ function parseServerLaunchFlags(
     return { ok: false, error: `Invalid --port value: ${rawPort}` };
   }
 
+  const isTestEnv =
+    process.env["VITEST"] === "true" || process.env["NODE_ENV"] === "test";
   const hostname =
     readFlagValue(rest, "--host") ??
     process.env["CYF_HOST"] ??
     fallback?.hostname ??
-    "127.0.0.1";
+    (isTestEnv ? "127.0.0.1" : "0.0.0.0");
 
   const rawPublicUrl =
     readFlagValue(rest, "--public-url") ??

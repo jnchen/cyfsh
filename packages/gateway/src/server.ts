@@ -113,6 +113,25 @@ function isExpired(expiresAtIso: string): boolean {
   return Number.isNaN(ts) || Date.now() > ts;
 }
 
+function collectOwnLocalIpv4Set(): Set<string> {
+  const ips = new Set<string>(["127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"]);
+  try {
+    const nets = os.networkInterfaces();
+    for (const entries of Object.values(nets)) {
+      if (!entries) continue;
+      for (const net of entries) {
+        if (net.family === "IPv4" && net.address) {
+          ips.add(net.address.toLowerCase());
+          ips.add(`::ffff:${net.address.toLowerCase()}`);
+        }
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return ips;
+}
+
 function isLoopbackAddress(addr: string | undefined): boolean {
   if (!addr) return true;
   const trimmed = addr.trim().toLowerCase();
@@ -144,34 +163,90 @@ function isRemoteOrProxiedRequest(c: Context): boolean {
     | { incoming?: { socket?: { remoteAddress?: string } } }
     | undefined;
   const socketAddr = envObj?.incoming?.socket?.remoteAddress;
-  if (socketAddr && !isLoopbackAddress(socketAddr)) {
-    return true;
+  if (socketAddr) {
+    const ownIps = collectOwnLocalIpv4Set();
+    if (!ownIps.has(socketAddr.trim().toLowerCase())) {
+      return true;
+    }
   }
   return false;
 }
 
-function listLocalLanUrls(port: number): string[] {
+const VIRTUAL_NIC_NAME_RE =
+  /(?:wsl|hyper-v|vethernet|docker|br-|veth|vmware|vmnet|vbox|virtualbox|utun|tun|tap|loopback|clash|mihomo|sing-box)/i;
+
+function isPrivatePhysicalLanIpv4(ip: string): boolean {
+  if (ip.startsWith("192.168.")) {
+    // Exclude VirtualBox default host-only adapter 192.168.56.1
+    return ip !== "192.168.56.1";
+  }
+  if (ip.startsWith("10.")) {
+    return true;
+  }
+  const m = /^172\.(\d{1,3})\./.exec(ip);
+  if (m?.[1]) {
+    const second = Number(m[1]);
+    return second >= 16 && second <= 31;
+  }
+  return false;
+}
+
+function isTailscaleOrCarrierNatIpv4(ip: string): boolean {
+  const m = /^100\.(\d{1,3})\./.exec(ip);
+  if (!m?.[1]) return false;
+  const second = Number(m[1]);
+  return second >= 64 && second <= 127;
+}
+
+export function listLocalLanUrls(port: number): string[] {
   if (!port || port <= 0) return [];
-  const tailscaleUrls: string[] = [];
-  const lanUrls: string[] = [];
+  const primaryLan: string[] = [];
+  const sdWanTailscale: string[] = [];
+  const fallbackOther: string[] = [];
+  const seen = new Set<string>();
+
   try {
     const nets = os.networkInterfaces();
-    for (const entries of Object.values(nets)) {
+    for (const [nicName, entries] of Object.entries(nets)) {
       if (!entries) continue;
+      const isVirtualNic = VIRTUAL_NIC_NAME_RE.test(nicName);
+
       for (const net of entries) {
         if (net.internal || net.family !== "IPv4") continue;
-        const url = `http://${net.address}:${port}`;
-        if (net.address.startsWith("100.")) {
-          tailscaleUrls.push(url);
-        } else {
-          lanUrls.push(url);
+        const ip = net.address.trim();
+        // Skip loopback, APIPA link-local, and proxy fake-ip ranges (198.18.0.0/15)
+        if (
+          ip.startsWith("127.") ||
+          ip.startsWith("169.254.") ||
+          ip.startsWith("198.18.") ||
+          ip.startsWith("198.19.")
+        ) {
+          continue;
+        }
+        const url = `http://${ip}:${port}`;
+        if (seen.has(url)) continue;
+
+        if (isTailscaleOrCarrierNatIpv4(ip)) {
+          seen.add(url);
+          sdWanTailscale.push(url);
+        } else if (!isVirtualNic && isPrivatePhysicalLanIpv4(ip)) {
+          seen.add(url);
+          // Prefer 192.168.x.x / 10.x.x.x physical Wi-Fi & Ethernet first
+          if (ip.startsWith("192.168.") || ip.startsWith("10.")) {
+            primaryLan.unshift(url);
+          } else {
+            primaryLan.push(url);
+          }
+        } else if (!isVirtualNic) {
+          seen.add(url);
+          fallbackOther.push(url);
         }
       }
     }
   } catch {
     // Ignore interface query failures
   }
-  return [...tailscaleUrls, ...lanUrls];
+  return [...primaryLan, ...sdWanTailscale, ...fallbackOther];
 }
 
 function buildGuestBootstrapView(
@@ -510,11 +585,14 @@ export function createCYFGateway(
       .replace(/\/+$/, "");
     const bindHostname = options.bindHostname ?? "127.0.0.1";
     const port = options.boundPort ?? 4780;
+    const lanUrls = listLocalLanUrls(port);
+    const preferredOrigin = publicBaseUrl || lanUrls[0] || undefined;
     return c.json({
       publicBaseUrl: publicBaseUrl || undefined,
+      preferredOrigin,
       bindHostname,
       port,
-      lanUrls: listLocalLanUrls(port),
+      lanUrls,
     });
   });
 

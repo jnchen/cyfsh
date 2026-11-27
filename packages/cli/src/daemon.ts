@@ -52,6 +52,58 @@ export function buildDisplayUrl(hostname: string, port: number): string {
   return `http://${formattedHost}:${port}`;
 }
 
+const VIRTUAL_NIC_NAME_RE =
+  /(?:wsl|hyper-v|vethernet|docker|br-|veth|vmware|vmnet|vbox|virtualbox|utun|tun|tap|loopback|clash|mihomo|sing-box)/i;
+
+export function detectPrimaryLanShareUrl(port: number): string | null {
+  if (!port || port <= 0) return null;
+  const primaryLan: string[] = [];
+  const sdWanTailscale: string[] = [];
+  const fallbackOther: string[] = [];
+
+  try {
+    const nets = os.networkInterfaces();
+    for (const [nicName, entries] of Object.entries(nets)) {
+      if (!entries) continue;
+      const isVirtualNic = VIRTUAL_NIC_NAME_RE.test(nicName);
+      for (const net of entries) {
+        if (net.internal || net.family !== "IPv4") continue;
+        const ip = net.address.trim();
+        if (
+          ip.startsWith("127.") ||
+          ip.startsWith("169.254.") ||
+          ip.startsWith("198.18.") ||
+          ip.startsWith("198.19.")
+        ) {
+          continue;
+        }
+        const url = `http://${ip}:${port}`;
+        const m172 = /^172\.(\d{1,3})\./.exec(ip);
+        const isPrivate =
+          (ip.startsWith("192.168.") && ip !== "192.168.56.1") ||
+          ip.startsWith("10.") ||
+          (m172?.[1] ? Number(m172[1]) >= 16 && Number(m172[1]) <= 31 : false);
+        const m100 = /^100\.(\d{1,3})\./.exec(ip);
+        const isTailscale = m100?.[1]
+          ? Number(m100[1]) >= 64 && Number(m100[1]) <= 127
+          : false;
+
+        if (!isVirtualNic && isPrivate) {
+          primaryLan.push(url);
+        } else if (isTailscale) {
+          sdWanTailscale.push(url);
+        } else if (!isVirtualNic) {
+          fallbackOther.push(url);
+        }
+      }
+    }
+  } catch {
+    // Best-effort NIC inspection
+  }
+
+  return primaryLan[0] ?? sdWanTailscale[0] ?? fallbackOther[0] ?? null;
+}
+
 export function resolveCyfStateDir(explicitStateDir?: string): string {
   if (explicitStateDir && explicitStateDir.trim().length > 0) {
     return path.resolve(explicitStateDir.trim());
@@ -356,8 +408,18 @@ export async function startDaemonBackground(
   if (existing && isPidAlive(existing.pid)) {
     const health = await probeGatewayHealth(existing.probeUrl);
     if (health.healthy) {
+      const existingLanUrl =
+        existing.hostname === "0.0.0.0" || existing.hostname === "::"
+          ? detectPrimaryLanShareUrl(existing.port)
+          : null;
       io.stdout(`● CYF v${health.version ?? existing.version} is already running in background (PID ${existing.pid})`);
       io.stdout(`  Web Studio : ${existing.url}`);
+      if (existingLanUrl) {
+        io.stdout(`  LAN Share  : ${existingLanUrl}`);
+      }
+      if (existing.publicBaseUrl) {
+        io.stdout(`  Public URL : ${existing.publicBaseUrl}`);
+      }
       io.stdout(`  Log File   : ${existing.logPath}`);
       io.stdout(`  Manage     : cyf status | cyf logs | cyf restart | cyf stop`);
       return 0;
@@ -432,8 +494,15 @@ export async function startDaemonBackground(
     if (state && state.pid === childPid) {
       const health = await probeGatewayHealth(state.probeUrl, 800);
       if (health.healthy) {
+        const lanUrl =
+          state.hostname === "0.0.0.0" || state.hostname === "::"
+            ? detectPrimaryLanShareUrl(state.port)
+            : null;
         io.stdout(`✓ CYF v${options.version} started in background (PID ${state.pid})`);
         io.stdout(`  Web Studio : ${state.url}`);
+        if (lanUrl) {
+          io.stdout(`  LAN Share  : ${lanUrl}`);
+        }
         if (state.publicBaseUrl) {
           io.stdout(`  Public URL : ${state.publicBaseUrl}`);
         }
@@ -604,6 +673,10 @@ export async function runStatusCommand(
   }
 
   const uptime = formatUptime(state.startedAt);
+  const lanUrl =
+    state.hostname === "0.0.0.0" || state.hostname === "::"
+      ? detectPrimaryLanShareUrl(state.port)
+      : null;
   if (jsonOutput) {
     io.stdout(
       JSON.stringify({
@@ -613,6 +686,8 @@ export async function runStatusCommand(
         uptime,
         startedAt: state.startedAt,
         url: state.url,
+        ...(lanUrl ? { lanUrl } : {}),
+        ...(state.publicBaseUrl ? { publicBaseUrl: state.publicBaseUrl } : {}),
         hostname: state.hostname,
         port: state.port,
         activeShares: shareStats?.active ?? 0,
@@ -627,6 +702,9 @@ export async function runStatusCommand(
   io.stdout(`● CYF Status : RUNNING (v${health.version ?? state.version})`);
   io.stdout(`  PID        : ${state.pid} (uptime ${uptime})`);
   io.stdout(`  Web Studio : ${state.url}`);
+  if (lanUrl) {
+    io.stdout(`  LAN Share  : ${lanUrl}`);
+  }
   if (state.publicBaseUrl) {
     io.stdout(`  Public URL : ${state.publicBaseUrl}`);
   }
