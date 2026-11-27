@@ -776,4 +776,70 @@ describe("@cyfsh/gateway — Zero-Trust Share Lifecycle & Security Guarantees", 
     expect(msgBody.pendingApproval).toBeUndefined();
     expect(msgBody.reply.blockedByGuard).toBeFalsy();
   });
+
+  it("auto-reconciles expired TTL shares, enforces idempotent revoke/merge without duplicate audit spam, and supports single + bulk deletion", async () => {
+    const { gw } = setupGateway();
+
+    // 1. Create two shares: s1 (will be manually closed & tested for idempotency), s2 (will be backdated to expired), s3 (stays active)
+    const mkShare = async (topic: string) => {
+      const r = await gw.app.request("/api/owner/shares", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          discoveredSessionId: "claude-sess-alpha",
+          topic,
+          hostDisplayName: "Owner",
+          contextMode: "MODE_A_BLIND_CAPSULE",
+        }),
+      });
+      return ((await r.json()) as CreateShareResponse).share;
+    };
+
+    const s1 = await mkShare("待手动关闭分享");
+    const s2 = await mkShare("已超时自动过期分享");
+    const s3 = await mkShare("保持活跃分享");
+
+    // Backdate s2.expires_at into the past so TTL reconciliation triggers on GET /api/owner/shares
+    gw.ledger
+      .getRawDatabase()
+      .prepare(`UPDATE shares SET expires_at = ? WHERE share_id = ?`)
+      .run("2020-01-01T00:00:00.000Z", s2.shareId);
+
+    const listRes = await gw.app.request("/api/owner/shares");
+    const listed = ((await listRes.json()) as { shares: ShareRecord[] }).shares;
+    const listedS2 = listed.find((s) => s.shareId === s2.shareId);
+    expect(listedS2?.status).toBe("REVOKED");
+
+    // 2. Idempotent /revoke and /merge: repeated calls MUST NOT append extra audit events!
+    await gw.app.request(`/api/owner/shares/${s1.shareId}/revoke`, { method: "POST" });
+    const countAfterFirstRevoke = gw.ledger.listAuditEvents(s1.shareId).length;
+    await gw.app.request(`/api/owner/shares/${s1.shareId}/revoke`, { method: "POST" });
+    expect(gw.ledger.listAuditEvents(s1.shareId).length).toBe(countAfterFirstRevoke);
+
+    await gw.app.request(`/api/owner/shares/${s1.shareId}/merge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ resolution: "ARCHIVED_ONLY" }),
+    });
+    const countAfterFirstMerge = gw.ledger.listAuditEvents(s1.shareId).length;
+    await gw.app.request(`/api/owner/shares/${s1.shareId}/merge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ resolution: "ARCHIVED_ONLY" }),
+    });
+    expect(gw.ledger.listAuditEvents(s1.shareId).length).toBe(countAfterFirstMerge);
+
+    // 3. Bulk clear-ended removes s1 & s2 while keeping active s3 untouched!
+    const clearRes = await gw.app.request("/api/owner/shares/clear-ended", { method: "POST" });
+    expect(clearRes.status).toBe(200);
+    const clearBody = (await clearRes.json()) as { deletedCount: number; shares: ShareRecord[] };
+    expect(clearBody.deletedCount).toBe(2);
+    expect(clearBody.shares.map((s) => s.shareId)).toEqual([s3.shareId]);
+
+    // 4. Single DELETE removes s3 cleanly
+    const delRes = await gw.app.request(`/api/owner/shares/${s3.shareId}`, { method: "DELETE" });
+    expect(delRes.status).toBe(200);
+    const delBody = (await delRes.json()) as { shares: ShareRecord[] };
+    expect(delBody.shares).toEqual([]);
+  });
 });

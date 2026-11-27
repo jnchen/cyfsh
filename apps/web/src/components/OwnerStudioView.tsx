@@ -7,19 +7,19 @@ import type {
   DiscoveredSession,
   DiscoveredSessionDetail,
   DiscoveryScanProgress,
-  MergeResolution,
   ShareAudience,
   ShareRecord,
   WatchtowerSnapshot,
 } from "@cyfsh/protocol";
 import {
+  clearEndedOwnerShares,
   createOwnerShare,
   decidePendingApproval,
+  deleteOwnerShare,
   fetchOwnerNetworkInfo,
   fetchOwnerShares,
   fetchSessionDetail,
   fetchWatchtowerSnapshot,
-  mergeOwnerShare,
   postOwnerWhisper,
   revokeOwnerShare,
   streamDiscoveryOverview,
@@ -28,6 +28,7 @@ import {
 import {
   buildFullShareUrl,
   getOwnerShareSecret,
+  isShareLive,
   loadSavedPublicOrigin,
 } from "../lib/format";
 import { useI18n } from "../lib/i18n";
@@ -272,18 +273,16 @@ export function OwnerStudioView() {
   }, [activeShareId, refreshWatchtower]);
 
   const activeShareCount = useMemo(
-    () =>
-      shares.filter(
-        (s) => s.status === "ACTIVE" || s.status === "AWAITING_APPROVAL" || s.status === "PAUSED",
-      ).length,
+    () => shares.filter((s) => isShareLive(s)).length,
     [shares],
   );
 
-  const pendingApprovalCount = useMemo(
-    () =>
-      watchtowerSnapshot?.pendingApprovals.filter((p) => p.status === "PENDING").length ?? 0,
-    [watchtowerSnapshot],
-  );
+  const pendingApprovalCount = useMemo(() => {
+    if (!watchtowerSnapshot || !isShareLive(watchtowerSnapshot.share)) {
+      return 0;
+    }
+    return watchtowerSnapshot.pendingApprovals.filter((p) => p.status === "PENDING").length;
+  }, [watchtowerSnapshot]);
 
   const currentSessionShare = useMemo(() => {
     if (!selectedSessionId) return null;
@@ -291,18 +290,14 @@ export function OwnerStudioView() {
     if (matching.length === 0) return null;
     if (activeShareId) {
       const explicitMatch = matching.find((s) => s.shareId === activeShareId);
-      if (explicitMatch) return explicitMatch;
+      if (explicitMatch && isShareLive(explicitMatch)) return explicitMatch;
     }
-    return (
-      matching.find(
-        (s) => s.status === "ACTIVE" || s.status === "AWAITING_APPROVAL" || s.status === "PAUSED",
-      ) ??
-      matching[0] ??
-      null
-    );
+    return matching.find((s) => isShareLive(s)) ?? matching[0] ?? null;
   }, [shares, selectedSessionId, activeShareId]);
 
-  const currentSessionShareId = currentSessionShare?.shareId ?? null;
+  const currentSessionLiveShare =
+    currentSessionShare && isShareLive(currentSessionShare) ? currentSessionShare : null;
+  const currentSessionShareId = currentSessionLiveShare?.shareId ?? null;
   const currentSessionGuestSecret = currentSessionShareId
     ? getOwnerShareSecret(currentSessionShareId)
     : "";
@@ -484,6 +479,9 @@ export function OwnerStudioView() {
     const snap = await revokeOwnerShare(activeShareId);
     setWatchtowerSnapshot(snap);
     setShares((prev) => prev.map((s) => (s.shareId === snap.share.shareId ? snap.share : s)));
+    if (currentSessionShareId === activeShareId) {
+      setSplitPreviewOpen(false);
+    }
   };
 
   const handleDecision = async (
@@ -503,11 +501,43 @@ export function OwnerStudioView() {
     setWatchtowerSnapshot(snap);
   };
 
-  const handleMerge = async (resolution: MergeResolution) => {
-    if (!activeShareId) return;
-    const snap = await mergeOwnerShare(activeShareId, { resolution });
-    setWatchtowerSnapshot(snap);
-    setShares((prev) => prev.map((s) => (s.shareId === snap.share.shareId ? snap.share : s)));
+  const applyRemainingShares = (remaining: ShareRecord[], deletedIds: Set<string>) => {
+    setShares(remaining);
+    if (latestMintedUrl) {
+      for (const id of deletedIds) {
+        if (latestMintedUrl.includes(id)) {
+          setLatestMintedUrl(null);
+          break;
+        }
+      }
+    }
+    if (remaining.length === 0) {
+      setActiveShareId(null);
+      setWatchtowerSnapshot(null);
+      setSplitPreviewOpen(false);
+      return;
+    }
+    if (!activeShareId || deletedIds.has(activeShareId)) {
+      const nextPreferred =
+        remaining.find((s) => isShareLive(s)) ?? remaining[0] ?? null;
+      setActiveShareId(nextPreferred?.shareId ?? null);
+      if (!nextPreferred) {
+        setWatchtowerSnapshot(null);
+      }
+    }
+  };
+
+  const handleDeleteShare = async (targetShareId: string) => {
+    const remaining = await deleteOwnerShare(targetShareId);
+    applyRemainingShares(remaining, new Set([targetShareId]));
+  };
+
+  const handleClearEndedShares = async () => {
+    const endedIds = new Set(
+      shares.filter((s) => !isShareLive(s)).map((s) => s.shareId),
+    );
+    const remaining = await clearEndedOwnerShares();
+    applyRemainingShares(remaining, endedIds);
   };
 
   if (remoteRestricted) {
@@ -710,7 +740,8 @@ export function OwnerStudioView() {
         onRevoke={handleRevoke}
         onDecision={handleDecision}
         onWhisper={handleWhisper}
-        onMerge={handleMerge}
+        onDeleteShare={handleDeleteShare}
+        onClearEndedShares={handleClearEndedShares}
       />
     </div>
   );

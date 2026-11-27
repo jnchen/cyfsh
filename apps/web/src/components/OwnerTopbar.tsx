@@ -1,6 +1,7 @@
 import type { DiscoveredSessionDetail } from "@cyfsh/protocol";
 import {
   Broadcast,
+  ClockCounterClockwise,
   Columns,
   DeviceMobile,
   ShareNetwork,
@@ -101,6 +102,7 @@ export function OwnerTopbar({
 
         {totalShareCount > 0 && (
           <button
+            id="topbar-watchtower-btn"
             type="button"
             onClick={onOpenWatchtower}
             className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors whitespace-nowrap active:scale-[0.98] ${
@@ -111,19 +113,25 @@ export function OwnerTopbar({
                   : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
             }`}
           >
-            <Broadcast
-              size={14}
-              weight={activeShareCount > 0 ? "fill" : "regular"}
-              className={
-                pendingApprovalCount > 0
-                  ? "text-amber-600 dark:text-amber-400"
-                  : activeShareCount > 0
-                    ? "text-blue-600 dark:text-blue-400"
-                    : "text-slate-400"
-              }
-            />
-            <span>{m.topbar.activeSharesBtn(activeShareCount || totalShareCount)}</span>
-            {pendingApprovalCount > 0 && (
+            {activeShareCount > 0 ? (
+              <Broadcast
+                size={14}
+                weight="fill"
+                className={
+                  pendingApprovalCount > 0
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-blue-600 dark:text-blue-400"
+                }
+              />
+            ) : (
+              <ClockCounterClockwise size={14} className="text-slate-400 dark:text-zinc-400" />
+            )}
+            <span>
+              {activeShareCount > 0
+                ? m.topbar.activeSharesBtn(activeShareCount)
+                : m.topbar.shareHistoryBtn(totalShareCount)}
+            </span>
+            {pendingApprovalCount > 0 && activeShareCount > 0 && (
               <span className="rounded-full bg-amber-500 px-1.5 py-0.2 text-[10px] font-semibold text-white">
                 {pendingApprovalCount}
               </span>

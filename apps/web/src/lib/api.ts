@@ -519,6 +519,42 @@ export async function mergeOwnerShare(
   }
 }
 
+export async function deleteOwnerShare(shareId: string): Promise<ShareRecord[]> {
+  try {
+    const raw = await requestJson<{ ok?: boolean; shares?: ShareRecord[] }>(
+      `/api/owner/shares/${encodeURIComponent(shareId)}`,
+      { method: "DELETE" },
+    );
+    if (Array.isArray(raw.shares)) {
+      return raw.shares;
+    }
+    return await fetchOwnerShares();
+  } catch (err) {
+    if (err instanceof GatewayUnreachableError) {
+      return offlineSandbox.deleteShare(shareId);
+    }
+    throw err;
+  }
+}
+
+export async function clearEndedOwnerShares(): Promise<ShareRecord[]> {
+  try {
+    const raw = await requestJson<{ ok?: boolean; shares?: ShareRecord[] }>(
+      "/api/owner/shares/clear-ended",
+      { method: "POST", body: JSON.stringify({}) },
+    );
+    if (Array.isArray(raw.shares)) {
+      return raw.shares;
+    }
+    return await fetchOwnerShares();
+  } catch (err) {
+    if (err instanceof GatewayUnreachableError) {
+      return offlineSandbox.clearEndedShares();
+    }
+    throw err;
+  }
+}
+
 export interface GuestSharePublicMeta {
   topic?: string;
   hostDisplayName?: string;

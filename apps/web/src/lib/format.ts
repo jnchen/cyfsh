@@ -5,6 +5,7 @@ import {
   type DiscoveredSession,
   type EngineHealthStatus,
   type PermissionTier,
+  type ShareRecord,
   type ShareStatus,
 } from "@cyfsh/protocol";
 
@@ -286,6 +287,21 @@ export function formatCountdown(
   };
 }
 
+export function isShareEnded(status: ShareStatus): boolean {
+  return status === "REVOKED" || status === "MERGED" || status === "ARCHIVED";
+}
+
+export function isShareLive(
+  share: Pick<ShareRecord, "status" | "expiresAt">,
+  nowMs: number = Date.now(),
+): boolean {
+  if (isShareEnded(share.status)) {
+    return false;
+  }
+  const exp = Date.parse(share.expiresAt);
+  return Number.isNaN(exp) || exp > nowMs;
+}
+
 export function formatShareStatusLabel(
   status: ShareStatus,
   locale: Locale = "en",
@@ -314,22 +330,12 @@ export function formatShareStatusLabel(
           "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-200",
       };
     case "REVOKED":
-      return {
-        label: isZh ? "已关闭" : "Closed",
-        pillClass:
-          "border-slate-200 bg-slate-100 text-slate-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300",
-      };
     case "MERGED":
-      return {
-        label: isZh ? "已采纳结论" : "Merged",
-        pillClass:
-          "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-500/40 dark:bg-blue-950/50 dark:text-blue-200",
-      };
     case "ARCHIVED":
       return {
-        label: isZh ? "已归档" : "Archived",
+        label: isZh ? "已结束" : "Ended",
         pillClass:
-          "border-slate-200 bg-slate-100 text-slate-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400",
+          "border-slate-200 bg-slate-100 text-slate-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300",
       };
   }
 }

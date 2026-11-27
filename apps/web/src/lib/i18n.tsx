@@ -33,6 +33,7 @@ export interface UiMessages {
     shareBtn: string;
     remoteSelfBtn: string;
     activeSharesBtn: (count: number) => string;
+    shareHistoryBtn: (count: number) => string;
     splitGuestPortal: string;
     closeSplitPortal: string;
     rescan: string;
@@ -183,6 +184,11 @@ export interface UiMessages {
     errApproval: string;
     errWhisper: string;
     errMerge: string;
+    deleteRecordBtn: string;
+    clearEndedBtn: (count: number) => string;
+    endedBanner: string;
+    endedNoTurnsDesc: string;
+    errDelete: string;
   };
   guest: {
     concludedTitle: string;
@@ -251,6 +257,7 @@ const MESSAGES_ZH: UiMessages = {
     shareBtn: "分享给同事",
     remoteSelfBtn: "发给自己",
     activeSharesBtn: (count) => `正在分享 (${count})`,
+    shareHistoryBtn: (count) => `历史记录 (${count})`,
     splitGuestPortal: "分屏看同事端",
     closeSplitPortal: "收起分屏",
     rescan: "刷新会话",
@@ -402,6 +409,11 @@ const MESSAGES_ZH: UiMessages = {
     errApproval: "提交审批失败",
     errWhisper: "发送失败",
     errMerge: "归档失败",
+    deleteRecordBtn: "删除此记录",
+    clearEndedBtn: (count) => `清空已结束 (${count})`,
+    endedBanner: "本次分享已结束，外部链接已失效",
+    endedNoTurnsDesc: "期间未产生对话消息，如需清理可直接删除该记录。",
+    errDelete: "删除记录失败",
   },
   guest: {
     concludedTitle: "本次分享已结束",
@@ -473,6 +485,7 @@ const MESSAGES_EN: UiMessages = {
     shareBtn: "Share with Teammate",
     remoteSelfBtn: "Remote Self",
     activeSharesBtn: (count) => `Sharing (${count})`,
+    shareHistoryBtn: (count) => `History (${count})`,
     splitGuestPortal: "Split Preview",
     closeSplitPortal: "Close Split",
     rescan: "Refresh",
@@ -630,6 +643,11 @@ const MESSAGES_EN: UiMessages = {
     errApproval: "Failed to submit decision",
     errWhisper: "Failed to send note",
     errMerge: "Failed to archive",
+    deleteRecordBtn: "Delete Record",
+    clearEndedBtn: (count) => `Clear Ended (${count})`,
+    endedBanner: "Share ended — external link is disabled",
+    endedNoTurnsDesc: "No conversation messages were exchanged in this session.",
+    errDelete: "Failed to delete record",
   },
   guest: {
     concludedTitle: "Session Ended",

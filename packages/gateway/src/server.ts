@@ -406,10 +406,50 @@ export function createCYFGateway(
   >();
   const liveActivities = new Map<string, LiveAgentActivity>();
 
+  function isClosedStatus(status: ShareStatus): boolean {
+    return status === "REVOKED" || status === "MERGED" || status === "ARCHIVED";
+  }
+
+  function reconcileExpiredShareRecord(record: ShareRecord): boolean {
+    if (isClosedStatus(record.status) || !isExpired(record.expiresAt)) {
+      return false;
+    }
+    const nowIso = new Date().toISOString();
+    ledger.expireAllPendingApprovals(record.shareId, nowIso);
+    ledger.updateShareStatus(record.shareId, "REVOKED", { revokedAt: nowIso });
+    const isZh = /[\u4e00-\u9fff]/.test(`${record.topic} ${record.hostDisplayName}`);
+    ledger.appendAuditEvent({
+      shareId: record.shareId,
+      eventType: "SHARE_REVOKED",
+      actor: "GUARD",
+      actorLabel: "CYF",
+      summary: isZh
+        ? "分享有效时长已到，链接自动结束"
+        : "Share TTL reached — link closed automatically",
+      detail: {
+        expiredAt: record.expiresAt,
+        reconciledAt: nowIso,
+      },
+      createdAt: nowIso,
+    });
+    return true;
+  }
+
+  function reconcileAllExpiredShares(): void {
+    const all = ledger.listShares();
+    for (const item of all) {
+      reconcileExpiredShareRecord(item);
+    }
+  }
+
   function buildWatchtowerSnapshot(shareId: string): WatchtowerSnapshot | null {
-    const stored = ledger.getShareInternal(shareId);
+    let stored = ledger.getShareInternal(shareId);
     if (!stored) {
       return null;
+    }
+    if (reconcileExpiredShareRecord(stored.record)) {
+      stored = ledger.getShareInternal(shareId);
+      if (!stored) return null;
     }
     const guestMessages = ledger.listGuestMessages(shareId);
     const auditEvents = ledger.listAuditEvents(shareId);
@@ -470,8 +510,8 @@ export function createCYFGateway(
       return { ok: false, status: 404, error: "Share link not found." };
     }
 
-    // Revoked shares must immediately reject ALL guest operations with 403
-    if (stored.record.status === "REVOKED") {
+    // Closed shares must immediately reject ALL guest operations with 403
+    if (isClosedStatus(stored.record.status)) {
       return {
         ok: false,
         status: 403,
@@ -506,7 +546,7 @@ export function createCYFGateway(
     "/api/*",
     cors({
       origin: "*",
-      allowMethods: ["GET", "POST", "OPTIONS"],
+      allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
       allowHeaders: ["Content-Type", "Authorization"],
     }),
   );
@@ -763,10 +803,33 @@ export function createCYFGateway(
     return c.json({ session });
   });
 
-  // 3. Owner Share Creation & Listing
+  // 3. Owner Share Creation, Cleanup & Listing
   app.get("/api/owner/shares", (c) => {
+    reconcileAllExpiredShares();
     const shares = ledger.listShares();
     return c.json({ shares });
+  });
+
+  app.post("/api/owner/shares/clear-ended", (c) => {
+    reconcileAllExpiredShares();
+    const deletedCount = ledger.deleteClosedShares();
+    const shares = ledger.listShares();
+    return c.json({ ok: true, deletedCount, shares });
+  });
+
+  app.delete("/api/owner/shares/:shareId", async (c) => {
+    const shareId = c.req.param("shareId");
+    const stored = ledger.getShareInternal(shareId);
+    if (!stored) {
+      return c.json({ error: "Share not found" }, 404);
+    }
+    await adapters.cancelShareAcrossEngines(shareId);
+    sseSubscribers.delete(shareId);
+    liveActivities.delete(shareId);
+    ledger.deleteShare(shareId);
+    reconcileAllExpiredShares();
+    const shares = ledger.listShares();
+    return c.json({ ok: true, deletedShareId: shareId, shares });
   });
 
   app.post("/api/owner/shares", async (c) => {
@@ -1062,12 +1125,20 @@ export function createCYFGateway(
       return c.json({ error: "Failed to resolve approval" }, 500);
     }
 
+    const isZh = /[\u4e00-\u9fff]/.test(
+      `${stored.record.topic} ${stored.record.hostDisplayName}`,
+    );
+
     ledger.appendAuditEvent({
       shareId,
       eventType: "APPROVAL_RESOLVED",
       actor: "OWNER",
       actorLabel: stored.record.hostDisplayName,
-      summary: `Host resolved grey-zone request (${existing.commandOrPath}) -> ${parsed.data.decision}`,
+      summary: isZh
+        ? parsed.data.decision === "ALLOW_ONCE"
+          ? `已同意单次执行：${existing.commandOrPath}`
+          : `已拒绝执行：${existing.commandOrPath}`
+        : `Resolved request (${existing.commandOrPath}) -> ${parsed.data.decision}`,
       detail: {
         requestId,
         decision: parsed.data.decision,
@@ -1086,10 +1157,6 @@ export function createCYFGateway(
     ) {
       ledger.updateShareStatus(shareId, "ACTIVE");
     }
-
-    const isZh = /[\u4e00-\u9fff]/.test(
-      `${stored.record.topic} ${stored.record.hostDisplayName}`,
-    );
 
     if (parsed.data.decision === "ALLOW_ONCE") {
       const liveExec = await executeApprovedTestCommandIfLive(
@@ -1161,6 +1228,18 @@ export function createCYFGateway(
       return c.json({ error: "Share not found" }, 404);
     }
 
+    if (isClosedStatus(stored.record.status)) {
+      const handoff = buildHandoffBundle({
+        share: stored.record,
+        guestMessages: ledger.listGuestMessages(shareId),
+        auditEvents: ledger.listAuditEvents(shareId),
+        approvals: ledger.listApprovals(shareId),
+        auditChainValid: ledger.verifyAuditChain(shareId),
+        draftDiffPreview: stored.draftDiffPreview,
+      });
+      return c.json({ share: stored.record, handoff });
+    }
+
     const revokedAt = new Date().toISOString();
     await adapters.cancelShareAcrossEngines(shareId);
     ledger.expireAllPendingApprovals(shareId, revokedAt);
@@ -1181,8 +1260,8 @@ export function createCYFGateway(
       actor: "OWNER",
       actorLabel: stored.record.hostDisplayName,
       summary: isRevokeZh
-        ? "已关闭本次分享链接，同事端连接已断开并自动生成讨论总结"
-        : "Ended share link, disconnected guest session, and generated discussion summary",
+        ? "已关闭本次分享链接，同事端连接已断开"
+        : "Ended share link and disconnected guest session",
       detail: {
         revokedAt,
         usedTurns: updatedShare.usedTurns,
@@ -1219,25 +1298,52 @@ export function createCYFGateway(
       );
     }
 
+    const targetStatus =
+      parsed.data.resolution === "ARCHIVED_ONLY" ? "ARCHIVED" : "MERGED";
+
+    // Idempotency guard: never append duplicate audit messages when already finalized!
+    if (
+      stored.record.status === targetStatus &&
+      stored.record.mergeResolution === parsed.data.resolution
+    ) {
+      const handoff = buildHandoffBundle({
+        share: stored.record,
+        guestMessages: ledger.listGuestMessages(shareId),
+        auditEvents: ledger.listAuditEvents(shareId),
+        approvals: ledger.listApprovals(shareId),
+        auditChainValid: ledger.verifyAuditChain(shareId),
+        draftDiffPreview: stored.draftDiffPreview,
+      });
+      return c.json({ share: stored.record, handoff });
+    }
+
     const nowIso = new Date().toISOString();
     await adapters.cancelShareAcrossEngines(shareId);
     ledger.expireAllPendingApprovals(shareId, nowIso);
 
-    const targetStatus =
-      parsed.data.resolution === "ARCHIVED_ONLY" ? "ARCHIVED" : "MERGED";
     const updatedShare = ledger.updateShareStatus(shareId, targetStatus, {
+      revokedAt: stored.record.revokedAt ?? nowIso,
       mergeResolution: parsed.data.resolution,
     });
     if (!updatedShare) {
       return c.json({ error: "Failed to finalize share merge" }, 500);
     }
 
+    const isMergeZh = /[\u4e00-\u9fff]/.test(
+      `${stored.record.topic} ${stored.record.hostDisplayName}`,
+    );
     ledger.appendAuditEvent({
       shareId,
       eventType: "HANDOFF_MERGED",
       actor: "OWNER",
       actorLabel: stored.record.hostDisplayName,
-      summary: `Finalized collaboration handoff with resolution ${parsed.data.resolution}`,
+      summary: isMergeZh
+        ? parsed.data.resolution === "SUMMARY_INJECTED"
+          ? "已提取本次讨论总结并结束分享"
+          : "已结束本次分享记录"
+        : parsed.data.resolution === "SUMMARY_INJECTED"
+          ? "Extracted discussion summary and closed share"
+          : "Closed share session",
       detail: {
         resolution: parsed.data.resolution,
         finalStatus: targetStatus,
@@ -1303,7 +1409,7 @@ export function createCYFGateway(
     if (!stored) {
       return c.json({ error: "Share link not found" }, 404);
     }
-    if (stored.record.status === "REVOKED") {
+    if (isClosedStatus(stored.record.status)) {
       return c.json(
         { error: "This collaboration cyf has been revoked by the host." },
         403,

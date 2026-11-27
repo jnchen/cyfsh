@@ -604,6 +604,25 @@ export const offlineSandbox = {
     return entry.snapshot;
   },
 
+  deleteShare(shareId: string): ShareRecord[] {
+    const store = loadSandboxStore();
+    delete store[shareId];
+    saveSandboxStore(store);
+    return this.listShares();
+  },
+
+  clearEndedShares(): ShareRecord[] {
+    const store = loadSandboxStore();
+    for (const [sid, item] of Object.entries(store)) {
+      const st = item.snapshot.share.status;
+      if (st === "REVOKED" || st === "MERGED" || st === "ARCHIVED") {
+        delete store[sid];
+      }
+    }
+    saveSandboxStore(store);
+    return this.listShares();
+  },
+
   mergeShare(shareId: string, req: MergeShareRequest): WatchtowerSnapshot {
     const store = loadSandboxStore();
     const entry = store[shareId];

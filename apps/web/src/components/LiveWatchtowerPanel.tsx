@@ -2,13 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type {
   AuditEvent,
-  MergeResolution,
   PendingPermissionRequest,
   ShareRecord,
   WatchtowerSnapshot,
 } from "@cyfsh/protocol";
 import {
-  Archive,
   ArrowSquareOut,
   ArrowUp,
   CaretDown,
@@ -25,6 +23,7 @@ import {
   Prohibit,
   ShieldWarning,
   Sparkle,
+  Trash,
   UserCircle,
   Users,
   WarningOctagon,
@@ -37,6 +36,7 @@ import {
   formatCountdown,
   formatShareStatusLabel,
   getOwnerShareSecret,
+  isShareLive,
 } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { CopyActionButton, EngineBadge } from "./BrandAndBadges";
@@ -56,7 +56,8 @@ export interface LiveWatchtowerPanelProps {
   onRevoke: () => Promise<void>;
   onDecision: (requestId: string, decision: "ALLOW_ONCE" | "REJECT", note?: string) => Promise<void>;
   onWhisper: (message: string) => Promise<void>;
-  onMerge: (resolution: MergeResolution) => Promise<void>;
+  onDeleteShare: (shareId: string) => Promise<void>;
+  onClearEndedShares: () => Promise<void>;
 }
 
 type AuditFilter = "ALL" | "CONVERSATION" | "THINKING" | "SECURITY";
@@ -217,19 +218,21 @@ function PendingApprovalCard({
 
 type ShareHistoryFilter = "ALL" | "ACTIVE" | "ENDED";
 
-function isShareEndedStatus(status: ShareRecord["status"]): boolean {
-  return status === "REVOKED" || status === "MERGED" || status === "ARCHIVED";
-}
-
 function ShareHistorySelector({
   shares,
   selectedShare,
   onSelectShareId,
+  onClearEndedShares,
+  clearingEnded,
+  nowMs,
   reduceMotion,
 }: {
   shares: ShareRecord[];
   selectedShare: ShareRecord | undefined;
   onSelectShareId: (shareId: string) => void;
+  onClearEndedShares: () => Promise<void>;
+  clearingEnded: boolean;
+  nowMs: number;
   reduceMotion: boolean;
 }) {
   const { locale, m } = useI18n();
@@ -269,16 +272,17 @@ function ShareHistorySelector({
     0,
     shares.findIndex((item) => item.shareId === current.shareId),
   );
-  const activeSharesCount = shares.filter((s) => !isShareEndedStatus(s.status)).length;
+  const activeSharesCount = shares.filter((s) => isShareLive(s, nowMs)).length;
   const endedSharesCount = shares.length - activeSharesCount;
 
   const visibleShares = shares.filter((item) => {
-    if (filter === "ACTIVE") return !isShareEndedStatus(item.status);
-    if (filter === "ENDED") return isShareEndedStatus(item.status);
+    const live = isShareLive(item, nowMs);
+    if (filter === "ACTIVE") return live;
+    if (filter === "ENDED") return !live;
     return true;
   });
 
-  const currentEnded = isShareEndedStatus(current.status);
+  const currentEnded = !isShareLive(current, nowMs);
   const currentSelf = current.audience === "SELF_REMOTE";
   const currentPending = current.status === "AWAITING_APPROVAL";
 
@@ -413,9 +417,12 @@ function ShareHistorySelector({
               ) : (
                 visibleShares.map((item) => {
                   const isSelected = item.shareId === current.shareId;
-                  const itemStatus = formatShareStatusLabel(item.status, locale);
+                  const itemEnded = !isShareLive(item, nowMs);
+                  const itemStatus = formatShareStatusLabel(
+                    itemEnded ? "REVOKED" : item.status,
+                    locale,
+                  );
                   const itemSelf = item.audience === "SELF_REMOTE";
-                  const itemEnded = isShareEndedStatus(item.status);
 
                   return (
                     <button
@@ -499,6 +506,23 @@ function ShareHistorySelector({
                 })
               )}
             </div>
+
+            {endedSharesCount > 0 && (
+              <div className="mt-1.5 border-t border-slate-100 pt-1.5 dark:border-zinc-800">
+                <button
+                  id="watchtower-clear-ended-btn"
+                  type="button"
+                  disabled={clearingEnded}
+                  onClick={() => {
+                    void onClearEndedShares().then(() => setMenuOpen(false));
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-medium text-slate-500 transition-colors hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-rose-950/40 dark:hover:text-rose-300"
+                >
+                  <Trash size={13} />
+                  <span>{m.watchtower.clearEndedBtn(endedSharesCount)}</span>
+                </button>
+              </div>
+            )}
           </motion.div>
         )}
       </AnimatePresence>
@@ -521,7 +545,8 @@ export function LiveWatchtowerPanel({
   onRevoke,
   onDecision,
   onWhisper,
-  onMerge,
+  onDeleteShare,
+  onClearEndedShares,
 }: LiveWatchtowerPanelProps) {
   const { locale, m } = useI18n();
   const prefersReducedMotion = useReducedMotion();
@@ -531,8 +556,9 @@ export function LiveWatchtowerPanel({
   const [whisperInput, setWhisperInput] = useState("");
   const [whisperSending, setWhisperSending] = useState(false);
   const [revoking, setRevoking] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [clearingEnded, setClearingEnded] = useState(false);
   const [busyApprovalId, setBusyApprovalId] = useState<string | null>(null);
-  const [merging, setMerging] = useState<MergeResolution | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -561,8 +587,7 @@ export function LiveWatchtowerPanel({
         )
     : null;
 
-  const isClosed =
-    share?.status === "REVOKED" || share?.status === "MERGED" || share?.status === "ARCHIVED";
+  const isClosed = share ? !isShareLive(share, nowMs) : false;
 
   const pendingList =
     snapshot?.pendingApprovals.filter((item) => item.status === "PENDING") ?? [];
@@ -633,20 +658,38 @@ export function LiveWatchtowerPanel({
     }
   };
 
-  const handleMergeClick = async (resolution: MergeResolution) => {
+  const handleDeleteCurrentShare = async () => {
+    if (!share) return;
     setActionError(null);
-    setMerging(resolution);
+    setDeleting(true);
     try {
-      await onMerge(resolution);
+      await onDeleteShare(share.shareId);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : m.watchtower.errMerge);
+      setActionError(err instanceof Error ? err.message : m.watchtower.errDelete);
     } finally {
-      setMerging(null);
+      setDeleting(false);
     }
   };
 
-  const statusBadge = share ? formatShareStatusLabel(share.status, locale) : null;
+  const handleClearEndedClick = async () => {
+    setActionError(null);
+    setClearingEnded(true);
+    try {
+      await onClearEndedShares();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : m.watchtower.errDelete);
+    } finally {
+      setClearingEnded(false);
+    }
+  };
+
+  const statusBadge = share
+    ? formatShareStatusLabel(isClosed ? "REVOKED" : share.status, locale)
+    : null;
   const countdown = share ? formatCountdown(share.expiresAt, nowMs, locale) : null;
+  const showHandoffSummary =
+    Boolean(snapshot?.handoff) &&
+    ((share?.usedTurns ?? 0) > 0 || Boolean(snapshot?.handoff?.draftDiffPreview));
 
   return (
     <AnimatePresence>
@@ -701,6 +744,9 @@ export function LiveWatchtowerPanel({
                       shares={shares}
                       selectedShare={share}
                       onSelectShareId={onSelectShareId}
+                      onClearEndedShares={handleClearEndedClick}
+                      clearingEnded={clearingEnded}
+                      nowMs={nowMs}
                       reduceMotion={reduceMotion}
                     />
                   )}
@@ -769,8 +815,9 @@ export function LiveWatchtowerPanel({
                         )}
                       </div>
 
-                      {!isClosed && (
+                      {!isClosed ? (
                         <button
+                          id="watchtower-end-share-btn"
                           type="button"
                           disabled={revoking}
                           onClick={() => void handleKillSwitch()}
@@ -778,6 +825,17 @@ export function LiveWatchtowerPanel({
                         >
                           <Prohibit size={14} weight="bold" />
                           <span>{revoking ? m.watchtower.closingBtn : m.watchtower.killSwitchBtn}</span>
+                        </button>
+                      ) : (
+                        <button
+                          id="watchtower-delete-share-btn"
+                          type="button"
+                          disabled={deleting}
+                          onClick={() => void handleDeleteCurrentShare()}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-rose-500/40 dark:hover:bg-rose-950/50 dark:hover:text-rose-300"
+                        >
+                          <Trash size={14} />
+                          <span>{m.watchtower.deleteRecordBtn}</span>
                         </button>
                       )}
                     </div>
@@ -803,7 +861,18 @@ export function LiveWatchtowerPanel({
                     />
                   ))}
 
-                  {snapshot?.handoff && (
+                  {isClosed && !showHandoffSummary && (
+                    <div className="rounded-2xl border border-slate-200/80 bg-[#f7f8fa] px-4 py-3.5 text-xs dark:border-zinc-800 dark:bg-zinc-950/60">
+                      <div className="font-medium text-slate-700 dark:text-zinc-200">
+                        {m.watchtower.endedBanner}
+                      </div>
+                      <p className="mt-1 text-slate-500 dark:text-zinc-400">
+                        {m.watchtower.endedNoTurnsDesc}
+                      </p>
+                    </div>
+                  )}
+
+                  {showHandoffSummary && snapshot?.handoff && (
                     <section
                       aria-label={m.watchtower.mergeCardAria}
                       className="space-y-3 rounded-2xl border border-blue-200/80 bg-blue-50/40 p-4 dark:border-blue-500/35 dark:bg-blue-950/20"
@@ -847,27 +916,6 @@ export function LiveWatchtowerPanel({
                           </ul>
                         </div>
                       )}
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={merging !== null}
-                          onClick={() => void handleMergeClick("SUMMARY_INJECTED")}
-                          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-                        >
-                          <CheckCircle size={14} weight="bold" />
-                          <span>{m.watchtower.injectSummary}</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={merging !== null}
-                          onClick={() => void handleMergeClick("ARCHIVED_ONLY")}
-                          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
-                        >
-                          <Archive size={14} />
-                          <span>{m.watchtower.archiveOnly}</span>
-                        </button>
-                      </div>
                     </section>
                   )}
 

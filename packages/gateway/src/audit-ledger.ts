@@ -713,4 +713,57 @@ export class AuditLedger {
 
     return true;
   }
+
+  deleteShare(shareId: string): boolean {
+    const existing = this.getShareRecord(shareId);
+    if (!existing) {
+      return false;
+    }
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare(`DELETE FROM audit_events WHERE share_id = ?`).run(shareId);
+      this.db.prepare(`DELETE FROM pending_approvals WHERE share_id = ?`).run(shareId);
+      this.db.prepare(`DELETE FROM guest_messages WHERE share_id = ?`).run(shareId);
+      this.db.prepare(`DELETE FROM shares WHERE share_id = ?`).run(shareId);
+      this.db.exec("COMMIT");
+      return true;
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  deleteClosedShares(): number {
+    const closedRows = this.db
+      .prepare(
+        `SELECT share_id FROM shares WHERE status IN ('REVOKED', 'MERGED', 'ARCHIVED')`,
+      )
+      .all() as Record<string, unknown>[];
+    if (closedRows.length === 0) {
+      return 0;
+    }
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const row of closedRows) {
+        const sid = readString(row, "share_id");
+        this.db.prepare(`DELETE FROM audit_events WHERE share_id = ?`).run(sid);
+        this.db.prepare(`DELETE FROM pending_approvals WHERE share_id = ?`).run(sid);
+        this.db.prepare(`DELETE FROM guest_messages WHERE share_id = ?`).run(sid);
+        this.db.prepare(`DELETE FROM shares WHERE share_id = ?`).run(sid);
+      }
+      this.db.exec("COMMIT");
+      return closedRows.length;
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback error
+      }
+      throw err;
+    }
+  }
 }
