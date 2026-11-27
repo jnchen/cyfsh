@@ -124,7 +124,17 @@ function stageReleaseAssets() {
   }
 
   if (fs.existsSync(rootReadme)) {
-    fs.copyFileSync(rootReadme, path.join(rootDir, "packages", "cli", "README.md"));
+    const rawReadme = fs.readFileSync(rootReadme, "utf8");
+    const npmReadme = rawReadme
+      .replace(
+        /\(\.\/docs\/assets\//g,
+        "(https://raw.githubusercontent.com/jnchen/cyfsh/main/docs/assets/",
+      )
+      .replace(
+        /\(\.\/(README\.en\.md|CONTRIBUTING\.md|LICENSE|docs\/[^)]+)\)/g,
+        "(https://github.com/jnchen/cyfsh/blob/main/$1)",
+      );
+    fs.writeFileSync(path.join(rootDir, "packages", "cli", "README.md"), npmReadme, "utf8");
   }
 }
 
