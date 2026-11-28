@@ -30,7 +30,7 @@ import {
   type SqliteSummaryCacheEntry,
 } from "./scanners/opencode.js";
 
-export const DISCOVERY_VERSION = "0.3.5";
+export const DISCOVERY_VERSION = "0.3.6";
 
 const ORDERED_ENGINES: readonly AgentEngineId[] = [
   "claude-code",

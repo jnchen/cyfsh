@@ -320,7 +320,7 @@ const MESSAGES_ZH: UiMessages = {
     readyTitle: "分享链接已生成",
     readySubtitle: "复制下方链接发给同事，对方无需安装任何软件，点开网页就能聊。",
     selfReadyTitle: "远程操控链接已就绪",
-    selfReadySubtitle: "将下方链接发到手机或异地浏览器，点开即可免填姓名直接操控当前 Agent，用完可随时关停。",
+    selfReadySubtitle: "将下方链接发到手机或异地浏览器，点开即可直接操控当前 Agent，用完随时关停。",
     selfPresetSummary: "已自动开启：保留完整对话记忆 + 本人全权限（可读写代码与执行测试命令）+ 打开即连。",
     publicUrlLabel: "分享访问地址（已自动抓取本机内网 IP，外网穿透可改填域名）",
     publicUrlPlaceholder: "如 http://192.168.1.88:4780 或 https://agent.example.com",

@@ -39,7 +39,7 @@
 
 Click **Remote Self** in the top bar to wrap any local Coding Agent session in a responsive mobile/desktop Web UI for yourself:
 - **Owner Full Control (`TIER_3_SELF_OWNER`)**: Full conversation memory plus workspace read/edit/test execution without self-approval deadlocks.
-- **Passcode-Only or Zero-Form Entry**: Generate a random 4-digit passcode in one click (no "enter your name" friction).
+- **Optional 4-Digit Passcode Lock**: Generate a 4-digit access passcode in one click — or leave blank for instant direct entry.
 - **Automatic Localhost Studio Guard**: When exposed via LAN, Tailscale, or `cloudflared` / `frp` (`--public-url`), external requests to `/` are automatically blocked so outsiders can never browse your local session list.
 
 <div align="center">
@@ -90,7 +90,7 @@ cyf start
 | 1. Adaptive Wide Studio · Auto LAN IP & Passcode | 2. Cherry-Pick Specific Messages in Timeline |
 | :---: | :---: |
 | ![Owner Studio](./docs/assets/en/01-owner-studio.png) | ![Cherry-Pick Mode](./docs/assets/en/02-cherry-pick.png) |
-| **3. Zero-Install, Zero-Form Colleague Chat Portal** | **4. Live Watchtower · Custom History Switcher & Approval** |
+| **3. Zero-Install Browser Chat Portal** | **4. Live Watchtower · Custom History Switcher & Approval** |
 | ![Guest Portal](./docs/assets/en/03-guest-portal.png) | ![Live Watchtower](./docs/assets/en/04-live-watchtower.png) |
 | **5. Instant Kill Switch & `<cyf-handoff>` Summary** | **6. Remote Self · Mobile Passcode Unlock & Control** |
 | ![Merge-Back Summary](./docs/assets/en/05-merge-handoff.png) | ![Mobile Remote Self](./docs/assets/en/06-self-remote-mobile.png) |
