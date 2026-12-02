@@ -612,6 +612,18 @@ export function normalizeSessionWorkspacePath(
     return trimmed;
   }
 
+  const normUnc = wslInfo.uncRoot.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normTrimmed = trimmed.replace(/\\/g, "/");
+  if (
+    normTrimmed === normUnc ||
+    normTrimmed.startsWith(`${normUnc}/`) ||
+    (process.platform === "win32" &&
+      (normTrimmed.toLowerCase() === normUnc.toLowerCase() ||
+        normTrimmed.toLowerCase().startsWith(`${normUnc.toLowerCase()}/`)))
+  ) {
+    return trimmed;
+  }
+
   const mntMatch = /^\/mnt\/([a-zA-Z])(?:\/(.*))?$/.exec(trimmed);
   if (mntMatch && mntMatch[1]) {
     const drive = mntMatch[1].toUpperCase();
