@@ -134,6 +134,8 @@ export interface ResolvedSpawnTarget {
   command: string;
   prefixArgs: string[];
   useShell: boolean;
+  wslDistro?: string;
+  wslBinaryPath?: string;
 }
 
 export interface RuntimeTurnResult {

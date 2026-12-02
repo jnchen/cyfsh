@@ -9,6 +9,7 @@ import type {
 import {
   asNonEmptyString,
   decodeEncodedCwd,
+  discoverWslDistroHomes,
   type EnginePreparedScan,
   type EngineScanResult,
   type FileSummaryCache,
@@ -26,6 +27,10 @@ import {
   walkFiles,
 } from "./common.js";
 
+function effectiveHomeDir(): string {
+  return process.env.CYF_HOME_OVERRIDE?.trim() || os.homedir();
+}
+
 export function resolveCodeBuddyStorageRoot(customRoot?: string): string {
   if (customRoot && customRoot.trim().length > 0) {
     return path.resolve(customRoot);
@@ -34,7 +39,7 @@ export function resolveCodeBuddyStorageRoot(customRoot?: string): string {
   if (configDir) {
     return path.join(configDir, "projects");
   }
-  return path.join(os.homedir(), ".codebuddy", "projects");
+  return path.join(effectiveHomeDir(), ".codebuddy", "projects");
 }
 
 function extractReasoningRecordText(rec: JsonRecord): string {
@@ -341,7 +346,7 @@ function extractCodeBuddySessionCore(
   const workspacePath =
     explicitCwd ??
     (parentDirName && parentDirName !== "projects"
-      ? decodeEncodedCwd(parentDirName)
+      ? decodeEncodedCwd(parentDirName, filePath)
       : "/unknown-workspace");
 
   return {
@@ -392,19 +397,43 @@ export async function prepareCodeBuddyScan(
       candidateDirs.push(effectiveDir);
     }
   } else {
-    // CodeBuddy CLI & WorkBuddy Desktop share the exact same kernel & transcript format
-    const workbuddyRoot = path.join(os.homedir(), ".workbuddy", "projects");
-    for (const dir of [storageRoot, workbuddyRoot]) {
-      if (await isDirectory(dir)) {
+    // CodeBuddy CLI & WorkBuddy Desktop share the exact same kernel & transcript format across Windows, WSL, Linux & macOS
+    const home = effectiveHomeDir();
+    const xdgConfig = asNonEmptyString(process.env.XDG_CONFIG_HOME);
+    const rawCandidates = [
+      storageRoot,
+      path.join(home, ".workbuddy", "projects"),
+      ...(xdgConfig
+        ? [
+            path.join(xdgConfig, "codebuddy", "projects"),
+            path.join(xdgConfig, "workbuddy", "projects"),
+          ]
+        : []),
+      path.join(home, ".config", "codebuddy", "projects"),
+      path.join(home, "Library", "Application Support", "CodeBuddy", "projects"),
+      path.join(home, "Library", "Application Support", "WorkBuddy", "projects"),
+      ...discoverWslDistroHomes().flatMap((wslHome) => [
+        path.join(wslHome.uncHome, ".codebuddy", "projects"),
+        path.join(wslHome.uncHome, ".workbuddy", "projects"),
+        path.join(wslHome.uncHome, ".config", "codebuddy", "projects"),
+      ]),
+    ];
+    const seen = new Set<string>();
+    for (const dir of rawCandidates) {
+      const key = process.platform === "win32" ? dir.toLowerCase() : dir;
+      if (!seen.has(key) && (await isDirectory(dir))) {
+        seen.add(key);
         candidateDirs.push(dir);
       }
     }
   }
 
+  const detectedRoot = candidateDirs[0] ?? storageRoot;
+
   if (candidateDirs.length === 0) {
     return {
       engine: "codebuddy",
-      storageRoot,
+      storageRoot: detectedRoot,
       storageDetected: false,
       totalItems: 0,
       runScan: async () => ({ summaries: [], cacheHits: 0 }),
@@ -419,7 +448,7 @@ export async function prepareCodeBuddyScan(
 
   return {
     engine: "codebuddy",
-    storageRoot,
+    storageRoot: detectedRoot,
     storageDetected: true,
     totalItems: allJsonlFiles.length,
     runScan: async (onItemDone) => {

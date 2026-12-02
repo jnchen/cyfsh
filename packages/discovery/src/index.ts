@@ -15,14 +15,25 @@ import { prepareClaudeScan, readClaudeSessionDetail } from "./scanners/claude.js
 import { prepareCodeBuddyScan, readCodeBuddySessionDetail } from "./scanners/codebuddy.js";
 import { prepareCodexScan, readCodexSessionDetail } from "./scanners/codex.js";
 import {
+  buildPosixCandidateBinDirsForHome,
   type CachedFileSummaryEntry,
   decodeEncodedCwd,
   detectCliBinary,
+  detectWslCliBinary,
+  discoverWslDistroHomes,
   type EnginePreparedScan,
   type FileSummaryCache,
+  normalizeSessionWorkspacePath,
+  parseWslUncRoot,
   toSessionSummary,
+  type WslDetectedBinary,
+  type WslHomeEntry,
 } from "./scanners/common.js";
-import { prepareDshScan, readDshSessionDetail } from "./scanners/dsh.js";
+import {
+  decodeDshSegment,
+  prepareDshScan,
+  readDshSessionDetail,
+} from "./scanners/dsh.js";
 import {
   prepareOpenCodeScan,
   readOpenCodeSessionDetail,
@@ -30,7 +41,7 @@ import {
   type SqliteSummaryCacheEntry,
 } from "./scanners/opencode.js";
 
-export const DISCOVERY_VERSION = "0.3.6";
+export const DISCOVERY_VERSION = "0.3.7";
 
 const ORDERED_ENGINES: readonly AgentEngineId[] = [
   "claude-code",
@@ -54,7 +65,7 @@ export interface DiscoveryScanResult {
 }
 
 interface PersistedIndexPayload {
-  version: 6;
+  version: 8;
   files: Array<[string, CachedFileSummaryEntry]>;
   sqlite: Array<[string, SqliteSummaryCacheEntry]>;
 }
@@ -121,13 +132,16 @@ export class SessionDiscoveryRegistry {
     this.roots = options?.roots ? { ...options.roots } : {};
     this.includeSamples = options?.includeSamples !== false;
 
-    const hasCustomRoots = Object.keys(this.roots).length > 0;
+    const hasCustomRoots =
+      Object.keys(this.roots).length > 0 ||
+      Boolean(process.env.CYF_HOME_OVERRIDE) ||
+      Boolean(process.env.CYF_WSL_ROOTS);
     if (options?.cacheFilePath === false || hasCustomRoots) {
       this.diskCachePath =
         typeof options?.cacheFilePath === "string" ? options.cacheFilePath : null;
     } else {
       this.diskCachePath =
-        options?.cacheFilePath ?? path.join(os.homedir(), ".cyf", "discovery-index-v6.json");
+        options?.cacheFilePath ?? path.join(os.homedir(), ".cyf", "discovery-index-v8.json");
     }
   }
 
@@ -145,7 +159,7 @@ export class SessionDiscoveryRegistry {
       if (
         typeof parsed === "object" &&
         parsed !== null &&
-        (parsed as { version?: unknown }).version === 6
+        (parsed as { version?: unknown }).version === 8
       ) {
         const payload = parsed as PersistedIndexPayload;
         if (Array.isArray(payload.files)) {
@@ -175,7 +189,7 @@ export class SessionDiscoveryRegistry {
     try {
       await fsp.mkdir(path.dirname(this.diskCachePath), { recursive: true });
       const payload: PersistedIndexPayload = {
-        version: 6,
+        version: 8,
         files: Array.from(this.fileCache.entries()).slice(-5000),
         sqlite: Array.from(this.sqliteCache.entries()).slice(-50),
       };
@@ -354,7 +368,10 @@ export class SessionDiscoveryRegistry {
           }),
         );
 
-        const hasCustomRoots = Object.keys(this.roots).length > 0;
+        const hasCustomRoots =
+      Object.keys(this.roots).length > 0 ||
+      Boolean(process.env.CYF_HOME_OVERRIDE) ||
+      Boolean(process.env.CYF_WSL_ROOTS);
         const rawNativeFlat = Array.from(summariesByEngine.values()).flat();
         const filteredNative = hasCustomRoots
           ? rawNativeFlat
@@ -396,7 +413,7 @@ export class SessionDiscoveryRegistry {
         const allFromCache = totalItems > 0 && totalCacheHits === totalItems;
 
         if (!targetEngine) {
-          void this.persistDiskCache();
+          await this.persistDiskCache();
         }
 
         const finalResult: DiscoveryScanResult = {
@@ -543,4 +560,17 @@ export function createDiscoveryRegistry(
   return new SessionDiscoveryRegistry(options);
 }
 
-export { buildSanitizedCapsule, decodeEncodedCwd, redactSecrets };
+export {
+  buildPosixCandidateBinDirsForHome,
+  buildSanitizedCapsule,
+  decodeDshSegment,
+  decodeEncodedCwd,
+  detectCliBinary,
+  detectWslCliBinary,
+  discoverWslDistroHomes,
+  normalizeSessionWorkspacePath,
+  parseWslUncRoot,
+  redactSecrets,
+  type WslDetectedBinary,
+  type WslHomeEntry,
+};

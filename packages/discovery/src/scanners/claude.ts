@@ -9,6 +9,7 @@ import type {
 import {
   asNonEmptyString,
   decodeEncodedCwd,
+  discoverWslDistroHomes,
   type EnginePreparedScan,
   type EngineScanResult,
   type FileSummaryCache,
@@ -26,6 +27,10 @@ import {
   walkFiles,
 } from "./common.js";
 
+function effectiveHomeDir(): string {
+  return process.env.CYF_HOME_OVERRIDE?.trim() || os.homedir();
+}
+
 export function resolveClaudeStorageRoot(customRoot?: string): string {
   if (customRoot && customRoot.trim().length > 0) {
     return path.resolve(customRoot);
@@ -34,7 +39,34 @@ export function resolveClaudeStorageRoot(customRoot?: string): string {
   if (configDir) {
     return path.join(configDir, "projects");
   }
-  return path.join(os.homedir(), ".claude", "projects");
+  return path.join(effectiveHomeDir(), ".claude", "projects");
+}
+
+export function resolveClaudeStorageRoots(customRoot?: string): string[] {
+  if (customRoot && customRoot.trim().length > 0) {
+    return [path.resolve(customRoot)];
+  }
+  const home = effectiveHomeDir();
+  const candidates: string[] = [];
+  const configDir = asNonEmptyString(process.env.CLAUDE_CONFIG_DIR);
+  if (configDir) {
+    candidates.push(path.join(configDir, "projects"));
+  }
+  candidates.push(path.join(home, ".claude", "projects"));
+  const xdgConfig = asNonEmptyString(process.env.XDG_CONFIG_HOME);
+  if (xdgConfig) {
+    candidates.push(path.join(xdgConfig, "claude", "projects"));
+  }
+  candidates.push(path.join(home, ".config", "claude", "projects"));
+
+  for (const wslHome of discoverWslDistroHomes()) {
+    candidates.push(
+      path.join(wslHome.uncHome, ".claude", "projects"),
+      path.join(wslHome.uncHome, ".config", "claude", "projects"),
+    );
+  }
+
+  return Array.from(new Set(candidates));
 }
 
 function extractClaudeBlocks(
@@ -221,7 +253,7 @@ function extractClaudeSessionCore(
   const workspacePath =
     explicitCwd ??
     (parentDirName && parentDirName !== "projects"
-      ? decodeEncodedCwd(parentDirName)
+      ? decodeEncodedCwd(parentDirName, filePath)
       : "/unknown-workspace");
 
   return {
@@ -260,36 +292,52 @@ export async function prepareClaudeScan(
   customRoot: string | undefined,
   cache: FileSummaryCache,
 ): Promise<EnginePreparedScan> {
-  const storageRoot = resolveClaudeStorageRoot(customRoot);
-  const nestedProjectsDir = path.join(storageRoot, "projects");
-  const effectiveDir = (await isDirectory(nestedProjectsDir))
-    ? nestedProjectsDir
-    : storageRoot;
-  const storageDetected = await isDirectory(effectiveDir);
+  const primaryRoot = resolveClaudeStorageRoot(customRoot);
+  const candidateRoots = resolveClaudeStorageRoots(customRoot);
 
-  if (!storageDetected) {
+  const activeDirs: string[] = [];
+  const seenDirs = new Set<string>();
+  for (const root of candidateRoots) {
+    const nestedProjectsDir = path.join(root, "projects");
+    const effectiveDir = (await isDirectory(nestedProjectsDir))
+      ? nestedProjectsDir
+      : root;
+    const key = process.platform === "win32" ? effectiveDir.toLowerCase() : effectiveDir;
+    if (!seenDirs.has(key) && (await isDirectory(effectiveDir))) {
+      seenDirs.add(key);
+      activeDirs.push(effectiveDir);
+    }
+  }
+
+  const detectedRoot = activeDirs[0] ?? primaryRoot;
+  if (activeDirs.length === 0) {
     return {
       engine: "claude-code",
-      storageRoot,
+      storageRoot: detectedRoot,
       storageDetected: false,
       totalItems: 0,
       runScan: async () => ({ summaries: [], cacheHits: 0 }),
     };
   }
 
-  const jsonlFiles = await walkFiles(
-    effectiveDir,
-    (_full, name) => name.endsWith(".jsonl") && !name.startsWith("agent-"),
-    2,
+  const perDirLists = await Promise.all(
+    activeDirs.map((dir) =>
+      walkFiles(
+        dir,
+        (_full, name) => name.endsWith(".jsonl") && !name.startsWith("agent-"),
+        2,
+      ),
+    ),
   );
+  const jsonlFiles = Array.from(new Set(perDirLists.flat()));
 
   return {
     engine: "claude-code",
-    storageRoot,
+    storageRoot: detectedRoot,
     storageDetected: true,
     totalItems: jsonlFiles.length,
     runScan: async (onItemDone) => {
-      const summaries: DiscoveredSession[] = [];
+      const byId = new Map<string, DiscoveredSession>();
       let cacheHits = 0;
 
       await runWithConcurrency(jsonlFiles, 16, async (filePath) => {
@@ -305,14 +353,17 @@ export async function prepareClaudeScan(
           cacheHits += 1;
         }
         if (summary) {
-          summaries.push(summary);
+          const existing = byId.get(summary.id);
+          if (!existing || Date.parse(summary.updatedAt) > Date.parse(existing.updatedAt)) {
+            byId.set(summary.id, summary);
+          }
           onItemDone(1);
         } else {
           onItemDone(0);
         }
       });
 
-      return { summaries, cacheHits };
+      return { summaries: Array.from(byId.values()), cacheHits };
     },
   };
 }

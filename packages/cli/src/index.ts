@@ -30,7 +30,7 @@ import {
   resolveDiscoveryService,
 } from "./discovery-bridge.js";
 
-export const CLI_VERSION = "0.3.6";
+export const CLI_VERSION = "0.3.7";
 
 export {
   BuiltinFallbackDiscovery,
@@ -186,7 +186,11 @@ export async function runDoctorCommand(
   io.stdout("-".repeat(94));
 
   for (const st of statuses) {
-    const cliState = st.binaryInstalled ? "INSTALLED" : "MISSING";
+    const cliState = st.binaryInstalled
+      ? st.binaryPath?.toLowerCase().startsWith("wsl:")
+        ? "INSTALLED(WSL)"
+        : "INSTALLED"
+      : "MISSING";
     const storageState = st.storageDetected ? "DETECTED" : "EMPTY";
     io.stdout(
       `${padCell(st.engine, 14)} ${padCell(st.displayName, 24)} ${padCell(cliState, 14)} ${padCell(storageState, 12)} ${padCell(String(st.discoveredSessionCount), 10)} ${st.storageRoot}`,

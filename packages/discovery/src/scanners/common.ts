@@ -1,5 +1,7 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import type {
   AgentEngineId,
@@ -346,7 +348,290 @@ export async function runWithConcurrency<T>(
   await Promise.all(Array.from({ length: laneCount }, () => runLane()));
 }
 
-function resolveDashSegmentsOnDisk(rootPrefix: string, rawRest: string): string | null {
+export interface WslHomeEntry {
+  distro: string;
+  uncRoot: string;
+  posixHome: string;
+  uncHome: string;
+}
+
+const IGNORED_WSL_DISTROS = new Set([
+  "docker-desktop",
+  "docker-desktop-data",
+  "rancher-desktop",
+  "rancher-desktop-data",
+  "podman-machine-default",
+]);
+
+function parseConfiguredWslRootsEnv(): Array<{ distro: string; uncRoot: string }> {
+  const raw = process.env.CYF_WSL_ROOTS?.trim();
+  if (!raw) {
+    return [];
+  }
+  const items: Array<{ distro: string; uncRoot: string }> = [];
+  for (const token of raw.split(/[;|]/)) {
+    const trimmed = token.trim();
+    if (!trimmed) continue;
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx > 0) {
+      const distro = trimmed.slice(0, eqIdx).trim();
+      const rootDir = trimmed.slice(eqIdx + 1).trim();
+      if (distro && rootDir) {
+        items.push({ distro, uncRoot: path.resolve(rootDir) });
+      }
+    } else {
+      const resolved = path.resolve(trimmed);
+      items.push({ distro: path.basename(resolved) || "WSL", uncRoot: resolved });
+    }
+  }
+  return items;
+}
+
+let cachedWslDiscovery: {
+  cacheKey: string;
+  expiresAt: number;
+  entries: WslHomeEntry[];
+} | null = null;
+
+function enumerateHostWslDistroNames(): string[] {
+  if (process.platform !== "win32") {
+    return [];
+  }
+  const names: string[] = [];
+  const seen = new Set<string>();
+  const addName = (raw: string): void => {
+    const cleaned = raw.replace(/\0/g, "").replace(/^\uFEFF/, "").trim();
+    if (!cleaned) return;
+    const lower = cleaned.toLowerCase();
+    if (IGNORED_WSL_DISTROS.has(lower) || seen.has(lower)) return;
+    seen.add(lower);
+    names.push(cleaned);
+  };
+
+  // 1. Fast non-blocking Registry lookup (~20ms, never cold-boots stopped WSL VMs)
+  try {
+    const regOut = execFileSync(
+      "reg.exe",
+      [
+        "query",
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss",
+        "/s",
+        "/v",
+        "DistributionName",
+      ],
+      { encoding: "utf8", timeout: 1500, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] },
+    );
+    for (const match of regOut.matchAll(/DistributionName\s+REG_SZ\s+([^\r\n]+)/gi)) {
+      if (match[1]) addName(match[1]);
+    }
+  } catch {
+    // Fall through to wsl.exe -l -q
+  }
+
+  // 2. Fallback to `wsl.exe --list --quiet` (UTF-16LE output on Windows)
+  if (names.length === 0) {
+    try {
+      const wslOut = execFileSync("wsl.exe", ["--list", "--quiet"], {
+        encoding: "utf16le",
+        timeout: 2000,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      for (const line of wslOut.split(/\r?\n/)) {
+        addName(line);
+      }
+    } catch {
+      // WSL not installed or unavailable
+    }
+  }
+
+  return names;
+}
+
+function collectHomesUnderWslRoot(distro: string, uncRoot: string): WslHomeEntry[] {
+  const found: WslHomeEntry[] = [];
+  const seenHomes = new Set<string>();
+
+  const pushHome = (posixHome: string, uncHome: string): void => {
+    const key = uncHome.toLowerCase();
+    if (seenHomes.has(key)) return;
+    seenHomes.add(key);
+    found.push({ distro, uncRoot, posixHome, uncHome });
+  };
+
+  const homeParent = path.join(uncRoot, "home");
+  try {
+    const entries = fs.readdirSync(homeParent, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      if (entry.name.startsWith(".") || entry.name === "lost+found") continue;
+      const userUnc = path.join(homeParent, entry.name);
+      try {
+        if (fs.statSync(userUnc).isDirectory()) {
+          pushHome(`/home/${entry.name}`, userUnc);
+        }
+      } catch {
+        // Skip unreadable home directory
+      }
+    }
+  } catch {
+    // `/home` missing or inaccessible
+  }
+
+  // Also check `/root` when readable (e.g. root-default Debian/Alpine/Ubuntu WSL distros); gracefully ignore EPERM
+  const rootUnc = path.join(uncRoot, "root");
+  try {
+    if (fs.statSync(rootUnc).isDirectory()) {
+      fs.readdirSync(rootUnc);
+      pushHome("/root", rootUnc);
+    }
+  } catch {
+    // EPERM when default WSL user is non-root — expected and ignored
+  }
+
+  return found;
+}
+
+/**
+ * Discovers user home directories inside installed WSL distributions on Windows
+ * (or deterministic `CYF_WSL_ROOTS` overrides in tests/custom environments).
+ */
+export function discoverWslDistroHomes(): WslHomeEntry[] {
+  if (process.env.CYF_DISABLE_WSL === "1") {
+    return [];
+  }
+  const envRoots = parseConfiguredWslRootsEnv();
+  const isAutomatedTest =
+    process.env.VITEST === "true" || process.env.NODE_ENV === "test";
+  if (envRoots.length === 0 && (process.platform !== "win32" || isAutomatedTest)) {
+    return [];
+  }
+
+  const cacheKey = `${process.platform}|${process.env.CYF_WSL_ROOTS ?? ""}`;
+  const now = Date.now();
+  if (
+    cachedWslDiscovery &&
+    cachedWslDiscovery.cacheKey === cacheKey &&
+    now < cachedWslDiscovery.expiresAt
+  ) {
+    return cachedWslDiscovery.entries;
+  }
+
+  const entries: WslHomeEntry[] = [];
+  if (envRoots.length > 0) {
+    for (const { distro, uncRoot } of envRoots) {
+      try {
+        if (fs.statSync(uncRoot).isDirectory()) {
+          entries.push(...collectHomesUnderWslRoot(distro, uncRoot));
+        }
+      } catch {
+        // Ignore missing override root
+      }
+    }
+  } else {
+    for (const distro of enumerateHostWslDistroNames()) {
+      for (const prefix of [`\\\\wsl.localhost\\${distro}`, `\\\\wsl$\\${distro}`]) {
+        try {
+          if (fs.statSync(prefix).isDirectory()) {
+            entries.push(...collectHomesUnderWslRoot(distro, prefix));
+            break;
+          }
+        } catch {
+          // Try next UNC prefix
+        }
+      }
+    }
+  }
+
+  cachedWslDiscovery = {
+    cacheKey,
+    expiresAt: now + 30_000,
+    entries,
+  };
+  return entries;
+}
+
+export function parseWslUncRoot(
+  targetPath: string,
+): { distro: string; uncRoot: string; posixSubpath: string } | null {
+  if (!targetPath) {
+    return null;
+  }
+  const clean = targetPath
+    .replace(/^\\\\\?\\UNC\\/i, "\\\\")
+    .replace(/^\\\\\?\\/, "");
+
+  const uncMatch = /^(?:\\\\|\/\/)(wsl\.localhost|wsl\$)[\\/]([^\\/]+)(?:[\\/](.*))?$/i.exec(
+    clean,
+  );
+  if (uncMatch && uncMatch[1] && uncMatch[2]) {
+    const host = uncMatch[1];
+    const distro = uncMatch[2];
+    const rest = uncMatch[3] ?? "";
+    return {
+      distro,
+      uncRoot: `\\\\${host}\\${distro}`,
+      posixSubpath: `/${rest.replace(/\\/g, "/").replace(/^\/+/, "")}`,
+    };
+  }
+
+  for (const { distro, uncRoot } of parseConfiguredWslRootsEnv()) {
+    const normRoot = path.resolve(uncRoot);
+    const normTarget = path.resolve(clean);
+    const cmpRoot =
+      process.platform === "win32" ? normRoot.toLowerCase() : normRoot;
+    const cmpTarget =
+      process.platform === "win32" ? normTarget.toLowerCase() : normTarget;
+    if (cmpTarget === cmpRoot || cmpTarget.startsWith(cmpRoot + path.sep)) {
+      const rel = normTarget.slice(normRoot.length).replace(/\\/g, "/");
+      return {
+        distro,
+        uncRoot: normRoot,
+        posixSubpath: rel.startsWith("/") ? rel : `/${rel}`,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Normalizes `workspacePath` when a session originates inside WSL:
+ * - `/mnt/<drive>/foo/bar` -> `<DRIVE>:/foo/bar`
+ * - `/home/<user>/repo`    -> `\\wsl.localhost\<Distro>\home\<user>\repo`
+ */
+export function normalizeSessionWorkspacePath(
+  rawWorkspacePath: string,
+  sourceFilePath?: string,
+): string {
+  const trimmed = rawWorkspacePath.trim();
+  if (!trimmed || trimmed === "/unknown-workspace") {
+    return "/unknown-workspace";
+  }
+  const wslInfo = sourceFilePath ? parseWslUncRoot(sourceFilePath) : null;
+  if (!wslInfo) {
+    return trimmed;
+  }
+
+  const mntMatch = /^\/mnt\/([a-zA-Z])(?:\/(.*))?$/.exec(trimmed);
+  if (mntMatch && mntMatch[1]) {
+    const drive = mntMatch[1].toUpperCase();
+    const rest = (mntMatch[2] ?? "").replace(/\/+$/, "");
+    return rest ? `${drive}:/${rest}` : `${drive}:/`;
+  }
+
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    const parts = trimmed.split("/").filter(Boolean);
+    return parts.length > 0 ? path.join(wslInfo.uncRoot, ...parts) : wslInfo.uncRoot;
+  }
+
+  return trimmed;
+}
+
+function resolveDashSegmentsOnDisk(
+  rootPrefix: string,
+  rawRest: string,
+  preserveNativeSlashes = false,
+): string | null {
   const parts = rawRest.split("-").filter(Boolean);
   if (parts.length === 0) {
     return null;
@@ -378,24 +663,30 @@ function resolveDashSegmentsOnDisk(rootPrefix: string, rawRest: string): string 
         i += 1;
       }
     }
-    return fs.existsSync(current) ? current.replace(/\\/g, "/") : null;
+    if (!fs.existsSync(current)) {
+      return null;
+    }
+    return preserveNativeSlashes ? current : current.replace(/\\/g, "/");
   } catch {
     return null;
   }
 }
 
 /**
- * Decodes mangled workspace folder names used by Claude Code (`-Users-alice-app`)
+ * Decodes mangled workspace folder names used by Claude Code (`-Users-alice-app`, `-home-alice-app`)
  * and CodeBuddy (`C--Codes-app`, `c-Codes-ai-app`, or `%2FUsers%2Falice%2Fapp`) when JSONL lines omit `cwd`.
  */
-export function decodeEncodedCwd(encodedDirName: string): string {
+export function decodeEncodedCwd(
+  encodedDirName: string,
+  sourceFilePath?: string,
+): string {
   const trimmed = encodedDirName.trim();
   if (!trimmed) {
     return "";
   }
   if (/%2f|%5c|%3a/i.test(trimmed)) {
     try {
-      return decodeURIComponent(trimmed);
+      return normalizeSessionWorkspacePath(decodeURIComponent(trimmed), sourceFilePath);
     } catch {
       // Ignore malformed URI sequence and fall through
     }
@@ -422,6 +713,19 @@ export function decodeEncodedCwd(encodedDirName: string): string {
   }
   if (trimmed.startsWith("-")) {
     const rest = trimmed.slice(1);
+    const wslInfo = sourceFilePath ? parseWslUncRoot(sourceFilePath) : null;
+    if (wslInfo) {
+      const wslResolved = resolveDashSegmentsOnDisk(wslInfo.uncRoot, rest, true);
+      if (wslResolved) {
+        return normalizeSessionWorkspacePath(
+          wslResolved.startsWith(wslInfo.uncRoot)
+            ? `/${wslResolved.slice(wslInfo.uncRoot.length).replace(/\\/g, "/").replace(/^\/+/, "")}`
+            : wslResolved,
+          sourceFilePath,
+        );
+      }
+      return normalizeSessionWorkspacePath(`/${rest.replace(/-/g, "/")}`, sourceFilePath);
+    }
     return resolveDashSegmentsOnDisk("/", rest) ?? `/${rest.replace(/-/g, "/")}`;
   }
   return trimmed;
@@ -855,8 +1159,10 @@ export function finalizeSessionSummary(params: {
   if (msgCount === 0 && canonicalMessages.length === 0) {
     return null;
   }
-  const normalizedWorkspace =
-    params.workspacePath.trim().length > 0 ? params.workspacePath.trim() : "/unknown-workspace";
+  const normalizedWorkspace = normalizeSessionWorkspacePath(
+    params.workspacePath.trim().length > 0 ? params.workspacePath.trim() : "/unknown-workspace",
+    params.sourcePath,
+  );
   const workspaceName = extractWorkspaceName(normalizedWorkspace);
   const firstMsg = canonicalMessages[0];
   const lastMsg = canonicalMessages[canonicalMessages.length - 1];
@@ -1071,18 +1377,441 @@ export async function safeStatDates(
   }
 }
 
+const CLI_BINARY_ENV_OVERRIDES: Readonly<Record<string, readonly string[]>> = {
+  claude: ["CE_CLAUDE_CLI_PATH", "CE_CLAUDE_BIN", "CLAUDE_BIN"],
+  codex: ["CE_CODEX_BIN", "CODEX_BIN"],
+  opencode: ["CE_OPENCODE_BIN", "OPENCODE_BIN"],
+  dsh: ["CE_DSH_BIN", "DSH_BIN"],
+  codebuddy: ["CE_CODEBUDDY_BIN", "CODEBUDDY_BIN"],
+};
+
+function listSortedSubdirsDesc(parentDir: string): string[] {
+  if (!parentDir) return [];
+  try {
+    return fs
+      .readdirSync(parentDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() || e.isSymbolicLink())
+      .map((e) => e.name)
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true, sensitivity: "base" }));
+  } catch {
+    return [];
+  }
+}
+
+export function buildPosixCandidateBinDirsForHome(
+  home: string,
+  binaryName: string,
+  opts?: {
+    nvmDir?: string;
+    fnmDir?: string;
+    pnpmHome?: string;
+    rootPrefix?: string;
+  },
+): string[] {
+  const rootPrefix = opts?.rootPrefix ?? "";
+  const sysPath = (...segs: string[]): string =>
+    rootPrefix ? path.join(rootPrefix, ...segs) : `/${segs.join("/")}`;
+
+  const dirs: string[] = [
+    path.join(home, ".local", "bin"),
+  ];
+
+  if (binaryName === "claude") {
+    dirs.push(
+      path.join(home, ".claude", "local"),
+      path.join(home, ".claude", "local", "node_modules", ".bin"),
+      path.join(home, ".claude", "bin"),
+    );
+  } else if (binaryName === "dsh") {
+    dirs.push(path.join(home, ".dsh", "bin"));
+    if (!rootPrefix) {
+      dirs.push(
+        "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin",
+        "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/bin",
+        path.join(home, "Applications", "DeepSeek Harness.app", "Contents", "Resources", "runtime", "cli", "bin"),
+        path.join(home, "Applications", "DeepSeek Harness.app", "Contents", "Resources", "runtime", "bin"),
+      );
+    }
+  } else if (binaryName === "codex") {
+    dirs.push(path.join(home, ".codex", "bin"));
+    if (!rootPrefix) {
+      dirs.push(
+        "/Applications/Codex.app/Contents/Resources/bin",
+        path.join(home, "Applications", "Codex.app", "Contents", "Resources", "bin"),
+      );
+    }
+  } else if (binaryName === "opencode") {
+    dirs.push(path.join(home, ".opencode", "bin"));
+    if (!rootPrefix) {
+      dirs.push(
+        "/Applications/OpenCode.app/Contents/Resources/bin",
+        "/Applications/OpenCode.app/Contents/MacOS",
+        path.join(home, "Applications", "OpenCode.app", "Contents", "Resources", "bin"),
+      );
+    }
+  } else if (binaryName === "codebuddy") {
+    dirs.push(
+      path.join(home, ".codebuddy", "bin"),
+      path.join(home, ".workbuddy", "bin"),
+    );
+    if (!rootPrefix) {
+      dirs.push(
+        "/Applications/CodeBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin",
+        "/Applications/CodeBuddy CN.app/Contents/Resources/app.asar.unpacked/cli/bin",
+        "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin",
+        path.join(home, "Applications", "CodeBuddy.app", "Contents", "Resources", "app.asar.unpacked", "cli", "bin"),
+        path.join(home, "Applications", "WorkBuddy.app", "Contents", "Resources", "app.asar.unpacked", "cli", "bin"),
+      );
+    }
+  }
+
+  // Package & runtime version managers (non-interactive daemon PATH safe)
+  if (opts?.pnpmHome) {
+    dirs.push(opts.pnpmHome);
+  }
+  dirs.push(
+    path.join(home, "Library", "pnpm"),
+    path.join(home, ".local", "share", "pnpm"),
+    path.join(home, ".bun", "bin"),
+    path.join(home, ".volta", "bin"),
+    path.join(home, ".npm-global", "bin"),
+    path.join(home, ".npm-packages", "bin"),
+    path.join(home, ".cargo", "bin"),
+    path.join(home, ".local", "share", "mise", "shims"),
+    path.join(home, ".asdf", "shims"),
+    path.join(home, ".nodenv", "shims"),
+    path.join(home, ".n", "bin"),
+    path.join(home, "bin"),
+  );
+
+  // nvm (`$NVM_DIR/versions/node/*/bin` & `~/.nvm/versions/node/*/bin`)
+  const nvmBases = Array.from(
+    new Set(
+      [
+        opts?.nvmDir ? path.join(opts.nvmDir, "versions", "node") : "",
+        path.join(home, ".nvm", "versions", "node"),
+      ].filter(Boolean),
+    ),
+  );
+  for (const nvmBase of nvmBases) {
+    for (const ver of listSortedSubdirsDesc(nvmBase)) {
+      dirs.push(path.join(nvmBase, ver, "bin"));
+    }
+  }
+
+  // fnm (Linux XDG, macOS Application Support, & ~/.fnm)
+  const fnmBases = Array.from(
+    new Set(
+      [
+        opts?.fnmDir ? path.join(opts.fnmDir, "node-versions") : "",
+        path.join(home, ".local", "share", "fnm", "node-versions"),
+        path.join(home, "Library", "Application Support", "fnm", "node-versions"),
+        path.join(home, ".fnm", "node-versions"),
+      ].filter(Boolean),
+    ),
+  );
+  for (const fnmBase of fnmBases) {
+    for (const ver of listSortedSubdirsDesc(fnmBase)) {
+      dirs.push(path.join(fnmBase, ver, "installation", "bin"));
+    }
+  }
+
+  // mise & asdf direct node installs (when shims are not regenerated)
+  const miseNodeBase = path.join(home, ".local", "share", "mise", "installs", "node");
+  for (const ver of listSortedSubdirsDesc(miseNodeBase)) {
+    dirs.push(path.join(miseNodeBase, ver, "bin"));
+  }
+  const asdfNodeBase = path.join(home, ".asdf", "installs", "nodejs");
+  for (const ver of listSortedSubdirsDesc(asdfNodeBase)) {
+    dirs.push(path.join(asdfNodeBase, ver, "bin"));
+  }
+
+  // Homebrew (Apple Silicon + Intel + Linuxbrew) & system locations
+  if (!rootPrefix) {
+    dirs.push("/opt/homebrew/bin");
+  }
+  dirs.push(
+    sysPath("usr", "local", "bin"),
+    sysPath("home", "linuxbrew", ".linuxbrew", "bin"),
+    sysPath("snap", "bin"),
+    sysPath("usr", "bin"),
+    sysPath("bin"),
+  );
+
+  return dirs;
+}
+
+function extraCliInstallDirs(binaryName: string): string[] {
+  const home = process.env.CYF_HOME_OVERRIDE?.trim() || os.homedir();
+  if (process.platform !== "win32") {
+    return buildPosixCandidateBinDirsForHome(home, binaryName, {
+      ...(process.env.NVM_DIR ? { nvmDir: process.env.NVM_DIR } : {}),
+      ...(process.env.FNM_DIR ? { fnmDir: process.env.FNM_DIR } : {}),
+      ...(process.env.PNPM_HOME ? { pnpmHome: process.env.PNPM_HOME } : {}),
+    });
+  }
+
+  const dirs: string[] = [path.join(home, ".local", "bin")];
+  const localAppData = process.env.LOCALAPPDATA ?? path.join(home, "AppData", "Local");
+  const appData = process.env.APPDATA ?? path.join(home, "AppData", "Roaming");
+  const progFiles = process.env.ProgramFiles;
+  const programData = process.env.ProgramData;
+
+  if (process.env.PNPM_HOME) {
+    dirs.push(process.env.PNPM_HOME);
+  }
+  dirs.push(
+    path.join(appData, "npm"),
+    path.join(appData, "pnpm"),
+    path.join(localAppData, "pnpm"),
+    path.join(localAppData, "Volta", "bin"),
+    path.join(home, ".volta", "bin"),
+    path.join(home, ".bun", "bin"),
+    path.join(home, "scoop", "shims"),
+    path.join(home, ".cargo", "bin"),
+  );
+
+  if (process.env.NVM_SYMLINK) {
+    dirs.push(process.env.NVM_SYMLINK);
+  }
+  const sysDrive = process.env.SystemDrive ?? "C:";
+  dirs.push(path.join(`${sysDrive}\\`, "nvm4w", "nodejs"));
+  if (progFiles) {
+    dirs.push(path.join(progFiles, "nodejs"));
+  }
+
+  // nvm-windows & fnm on Windows
+  const winNvmRoots = Array.from(
+    new Set(
+      [
+        process.env.NVM_HOME ?? "",
+        path.join(appData, "nvm"),
+        path.join(localAppData, "nvm"),
+        programData ? path.join(programData, "nvm") : "",
+      ].filter(Boolean),
+    ),
+  );
+  for (const nvmRoot of winNvmRoots) {
+    for (const ver of listSortedSubdirsDesc(nvmRoot)) {
+      dirs.push(path.join(nvmRoot, ver));
+    }
+  }
+  const winFnmRoots = Array.from(
+    new Set(
+      [
+        process.env.FNM_DIR ? path.join(process.env.FNM_DIR, "node-versions") : "",
+        path.join(appData, "fnm", "node-versions"),
+        path.join(localAppData, "fnm", "node-versions"),
+        path.join(home, ".fnm", "node-versions"),
+      ].filter(Boolean),
+    ),
+  );
+  for (const fnmRoot of winFnmRoots) {
+    for (const ver of listSortedSubdirsDesc(fnmRoot)) {
+      dirs.push(path.join(fnmRoot, ver, "installation"));
+    }
+  }
+
+  if (binaryName === "claude") {
+    dirs.push(path.join(home, ".claude", "local"), path.join(home, ".claude", "bin"));
+  } else if (binaryName === "dsh") {
+    dirs.push(
+      path.join(localAppData, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin"),
+      path.join(localAppData, "Programs", "DeepSeek Harness", "resources", "runtime", "bin"),
+      ...(progFiles
+        ? [
+            path.join(progFiles, "DeepSeek Harness", "resources", "runtime", "cli", "bin"),
+            path.join(progFiles, "DeepSeek Harness", "resources", "runtime", "bin"),
+          ]
+        : []),
+      path.join(home, ".dsh", "bin"),
+    );
+  } else if (binaryName === "codex") {
+    dirs.push(
+      path.join(localAppData, "Programs", "OpenAI", "Codex", "bin"),
+      path.join(home, ".codex", "bin"),
+    );
+  } else if (binaryName === "opencode") {
+    dirs.push(path.join(home, ".opencode", "bin"));
+  } else if (binaryName === "codebuddy") {
+    dirs.push(
+      path.join(localAppData, "codebuddy", "bin"),
+      path.join(localAppData, "Programs", "CodeBuddy", "resources", "app.asar.unpacked", "cli", "bin"),
+      path.join(localAppData, "Programs", "WorkBuddy", "resources", "app.asar.unpacked", "cli", "bin"),
+      path.join(home, ".codebuddy", "bin"),
+      path.join(home, ".workbuddy", "bin"),
+    );
+  }
+
+  return dirs;
+}
+
+function isWslFileOrSymlinkValid(uncCandidate: string, uncRoot: string): boolean {
+  try {
+    if (fs.statSync(uncCandidate).isFile()) {
+      return true;
+    }
+  } catch {
+    // Absolute Linux symlinks over Windows 9P (`\\wsl.localhost\...`) fail statSync because Windows
+    // resolves `/target` against `C:\target` instead of `uncRoot\target`; inspect via lstatSync + readlinkSync.
+    try {
+      const lstat = fs.lstatSync(uncCandidate);
+      if (lstat.isSymbolicLink()) {
+        const target = fs.readlinkSync(uncCandidate);
+        if (target.startsWith("/")) {
+          const mapped = path.join(uncRoot, ...target.split("/").filter(Boolean));
+          return fs.statSync(mapped).isFile();
+        }
+        const relMapped = path.resolve(path.dirname(uncCandidate), target);
+        return fs.statSync(relMapped).isFile();
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export interface WslDetectedBinary {
+  distro: string;
+  posixPath: string;
+  uncPath: string;
+  formatted: string;
+}
+
+export function detectWslCliBinary(
+  binaryName: string,
+  preferredDistro?: string,
+): WslDetectedBinary | null {
+  if (!/^[a-zA-Z0-9_.-]+$/.test(binaryName)) {
+    return null;
+  }
+  const wslHomes = discoverWslDistroHomes();
+  if (wslHomes.length === 0) {
+    return null;
+  }
+
+  const orderedHomes = preferredDistro
+    ? [
+        ...wslHomes.filter((h) => h.distro.toLowerCase() === preferredDistro.toLowerCase()),
+        ...wslHomes.filter((h) => h.distro.toLowerCase() !== preferredDistro.toLowerCase()),
+      ]
+    : wslHomes;
+
+  for (const wslHome of orderedHomes) {
+    const candidateDirs = buildPosixCandidateBinDirsForHome(
+      wslHome.uncHome,
+      binaryName,
+      { rootPrefix: wslHome.uncRoot },
+    );
+    for (const dir of candidateDirs) {
+      const uncCandidate = path.join(dir, binaryName);
+      if (isWslFileOrSymlinkValid(uncCandidate, wslHome.uncRoot)) {
+        const rel = uncCandidate
+          .slice(wslHome.uncRoot.length)
+          .replace(/\\/g, "/")
+          .replace(/^\/+/, "");
+        const posixPath = `/${rel}`;
+        return {
+          distro: wslHome.distro,
+          posixPath,
+          uncPath: uncCandidate,
+          formatted: `wsl:${wslHome.distro}:${posixPath}`,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+const posixLoginShellProbeCache = new Map<
+  string,
+  { expiresAt: number; binaryPath: string | null }
+>();
+
+function probePosixLoginShellBinary(binaryName: string): string | null {
+  if (
+    process.platform === "win32" ||
+    !/^[a-zA-Z0-9_.-]+$/.test(binaryName) ||
+    ((process.env.VITEST === "true" || process.env.NODE_ENV === "test") &&
+      process.env.CYF_ENABLE_LOGIN_SHELL_PROBE !== "1")
+  ) {
+    return null;
+  }
+  const now = Date.now();
+  const cached = posixLoginShellProbeCache.get(binaryName);
+  if (cached && now < cached.expiresAt) {
+    return cached.binaryPath;
+  }
+
+  const shells: string[] = [];
+  const envShell = process.env.SHELL?.trim();
+  if (envShell && /^(?:zsh|bash|sh)$/i.test(path.basename(envShell)) && fs.existsSync(envShell)) {
+    shells.push(envShell);
+  }
+  for (const fallback of ["/bin/zsh", "/bin/bash", "/usr/bin/zsh", "/usr/bin/bash"]) {
+    if (!shells.includes(fallback) && fs.existsSync(fallback)) {
+      shells.push(fallback);
+    }
+  }
+
+  let found: string | null = null;
+  for (const shBin of shells) {
+    try {
+      const out = execFileSync(shBin, ["-lc", `command -v ${binaryName}`], {
+        encoding: "utf8",
+        timeout: 1500,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      const lines = out
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const last = lines[lines.length - 1];
+      if (last && path.isAbsolute(last) && fs.statSync(last).isFile()) {
+        found = last;
+        break;
+      }
+    } catch {
+      // Try next login shell
+    }
+  }
+
+  posixLoginShellProbeCache.set(binaryName, {
+    expiresAt: now + 30_000,
+    binaryPath: found,
+  });
+  return found;
+}
+
 /**
- * Pure filesystem PATH probe without spawning shell processes.
+ * Pure filesystem PATH + version managers + official Desktop bundles + WSL cross-subsystem probe.
  */
 export function detectCliBinary(binaryName: string): {
   binaryInstalled: boolean;
   binaryPath?: string;
 } {
-  const rawPath = process.env.PATH ?? process.env.Path ?? "";
-  if (!rawPath) {
-    return { binaryInstalled: false };
+  for (const envKey of CLI_BINARY_ENV_OVERRIDES[binaryName] ?? []) {
+    const explicit = process.env[envKey]?.trim();
+    if (explicit) {
+      if (explicit.toLowerCase().startsWith("wsl:")) {
+        return { binaryInstalled: true, binaryPath: explicit };
+      }
+      try {
+        if (fs.statSync(explicit).isFile()) {
+          return { binaryInstalled: true, binaryPath: explicit };
+        }
+      } catch {
+        // Fall through to PATH scan
+      }
+    }
   }
-  const pathDirs = rawPath.split(path.delimiter).filter(Boolean);
+
+  const rawPath = process.env.PATH ?? process.env.Path ?? "";
+  const pathDirs = [
+    ...rawPath.split(path.delimiter).filter(Boolean),
+    ...extraCliInstallDirs(binaryName),
+  ];
   const extensions =
     process.platform === "win32"
       ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.PS1")
@@ -1103,6 +1832,19 @@ export function detectCliBinary(binaryName: string): {
         // Ignore inaccessible PATH entries
       }
     }
+  }
+
+  if (process.platform !== "win32") {
+    const shellHit = probePosixLoginShellBinary(binaryName);
+    if (shellHit) {
+      return { binaryInstalled: true, binaryPath: shellHit };
+    }
+    return { binaryInstalled: false };
+  }
+
+  const wslHit = detectWslCliBinary(binaryName);
+  if (wslHit) {
+    return { binaryInstalled: true, binaryPath: wslHit.formatted };
   }
   return { binaryInstalled: false };
 }

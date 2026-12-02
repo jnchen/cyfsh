@@ -8,6 +8,7 @@ import type {
 } from "@cyfsh/protocol";
 import {
   asNonEmptyString,
+  discoverWslDistroHomes,
   type EnginePreparedScan,
   type EngineScanResult,
   type FileSummaryCache,
@@ -25,6 +26,10 @@ import {
   walkFiles,
 } from "./common.js";
 
+function effectiveHomeDir(): string {
+  return process.env.CYF_HOME_OVERRIDE?.trim() || os.homedir();
+}
+
 export function resolveCodexStorageRoot(customRoot?: string): string {
   if (customRoot && customRoot.trim().length > 0) {
     return path.resolve(customRoot);
@@ -33,7 +38,34 @@ export function resolveCodexStorageRoot(customRoot?: string): string {
   if (codexHome) {
     return path.join(codexHome, "sessions");
   }
-  return path.join(os.homedir(), ".codex", "sessions");
+  return path.join(effectiveHomeDir(), ".codex", "sessions");
+}
+
+export function resolveCodexStorageRoots(customRoot?: string): string[] {
+  if (customRoot && customRoot.trim().length > 0) {
+    return [path.resolve(customRoot)];
+  }
+  const home = effectiveHomeDir();
+  const candidates: string[] = [];
+  const codexHome = asNonEmptyString(process.env.CODEX_HOME);
+  if (codexHome) {
+    candidates.push(path.join(codexHome, "sessions"));
+  }
+  candidates.push(path.join(home, ".codex", "sessions"));
+  const xdgConfig = asNonEmptyString(process.env.XDG_CONFIG_HOME);
+  if (xdgConfig) {
+    candidates.push(path.join(xdgConfig, "codex", "sessions"));
+  }
+  candidates.push(path.join(home, ".config", "codex", "sessions"));
+
+  for (const wslHome of discoverWslDistroHomes()) {
+    candidates.push(
+      path.join(wslHome.uncHome, ".codex", "sessions"),
+      path.join(wslHome.uncHome, ".config", "codex", "sessions"),
+    );
+  }
+
+  return Array.from(new Set(candidates));
 }
 
 function extractCodexTextContent(content: unknown): string {
@@ -399,36 +431,46 @@ export async function prepareCodexScan(
   customRoot: string | undefined,
   cache: FileSummaryCache,
 ): Promise<EnginePreparedScan> {
-  const storageRoot = resolveCodexStorageRoot(customRoot);
-  const nestedSessionsDir = path.join(storageRoot, "sessions");
-  const effectiveDir = (await isDirectory(nestedSessionsDir))
-    ? nestedSessionsDir
-    : storageRoot;
-  const storageDetected = await isDirectory(effectiveDir);
+  const primaryRoot = resolveCodexStorageRoot(customRoot);
+  const candidateRoots = resolveCodexStorageRoots(customRoot);
 
-  if (!storageDetected) {
+  const activeDirs: string[] = [];
+  const seenDirs = new Set<string>();
+  for (const root of candidateRoots) {
+    const nestedSessionsDir = path.join(root, "sessions");
+    const effectiveDir = (await isDirectory(nestedSessionsDir))
+      ? nestedSessionsDir
+      : root;
+    const key = process.platform === "win32" ? effectiveDir.toLowerCase() : effectiveDir;
+    if (!seenDirs.has(key) && (await isDirectory(effectiveDir))) {
+      seenDirs.add(key);
+      activeDirs.push(effectiveDir);
+    }
+  }
+
+  const detectedRoot = activeDirs[0] ?? primaryRoot;
+  if (activeDirs.length === 0) {
     return {
       engine: "codex",
-      storageRoot,
+      storageRoot: detectedRoot,
       storageDetected: false,
       totalItems: 0,
       runScan: async () => ({ summaries: [], cacheHits: 0 }),
     };
   }
 
-  const jsonlFiles = await walkFiles(
-    effectiveDir,
-    (_full, name) => name.endsWith(".jsonl"),
-    6,
+  const perDirLists = await Promise.all(
+    activeDirs.map((dir) => walkFiles(dir, (_full, name) => name.endsWith(".jsonl"), 6)),
   );
+  const jsonlFiles = Array.from(new Set(perDirLists.flat()));
 
   return {
     engine: "codex",
-    storageRoot,
+    storageRoot: detectedRoot,
     storageDetected: true,
     totalItems: jsonlFiles.length,
     runScan: async (onItemDone) => {
-      const summaries: DiscoveredSession[] = [];
+      const byId = new Map<string, DiscoveredSession>();
       let cacheHits = 0;
 
       await runWithConcurrency(jsonlFiles, 16, async (filePath) => {
@@ -444,14 +486,17 @@ export async function prepareCodexScan(
           cacheHits += 1;
         }
         if (summary) {
-          summaries.push(summary);
+          const existing = byId.get(summary.id);
+          if (!existing || Date.parse(summary.updatedAt) > Date.parse(existing.updatedAt)) {
+            byId.set(summary.id, summary);
+          }
           onItemDone(1);
         } else {
           onItemDone(0);
         }
       });
 
-      return { summaries, cacheHits };
+      return { summaries: Array.from(byId.values()), cacheHits };
     },
   };
 }

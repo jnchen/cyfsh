@@ -12,6 +12,8 @@ export interface GuardGeneratorOptions {
   workspacePath: string;
   permissionTier: PermissionTier;
   writableGlobs?: string[];
+  hookNodeCommand?: string;
+  hookScriptPathForSettings?: string;
 }
 
 export interface MaterializedGuardBundle {
@@ -295,9 +297,16 @@ const SENSITIVE_BASENAMES = [
 const SENSITIVE_DIRS = new Set([".ssh", ".aws", ".gnupg", ".kube"]);
 
 function resolveReal(workspaceRoot, candidate) {
+  let normalizedCandidate = String(candidate);
+  if (process.platform === "win32") {
+    const mntMatch = /^\\/mnt\\/([a-zA-Z])(?:\\/(.*))?$/.exec(normalizedCandidate);
+    if (mntMatch && mntMatch[1]) {
+      normalizedCandidate = mntMatch[1].toUpperCase() + ":/" + (mntMatch[2] || "");
+    }
+  }
   const wsAbs = path.resolve(workspaceRoot);
   const wsReal = fs.existsSync(wsAbs) ? fs.realpathSync(wsAbs) : wsAbs;
-  const raw = path.resolve(wsReal, candidate);
+  const raw = path.resolve(wsReal, normalizedCandidate);
   const rest = [];
   let cur = raw;
   while (!fs.existsSync(cur)) {
@@ -447,9 +456,10 @@ try {
 export function generateManagedHookSettingsJson(
   guardScriptPath: string,
   permissionTier: PermissionTier = "TIER_1_DISCUSS_AND_DRAFT",
+  nodeCommandOverride?: string,
 ): string {
   const normalizedScript = guardScriptPath.replace(/\\/g, "/");
-  const normalizedNode = process.execPath.replace(/\\/g, "/");
+  const normalizedNode = (nodeCommandOverride ?? process.execPath).replace(/\\/g, "/");
   const hookCommand = `"${normalizedNode}" "${normalizedScript}"`;
   const isSelfOwner = permissionTier === "TIER_3_SELF_OWNER";
   return JSON.stringify(
@@ -564,8 +574,9 @@ export function buildGuardArtifactBundle(
   const guardScriptContent = generateFailClosedHookScript(options);
   const emptyMcpContent = generateStrictEmptyMcpJson();
   const claudeSettingsContent = generateManagedHookSettingsJson(
-    guardScriptPath,
+    options.hookScriptPathForSettings ?? guardScriptPath,
     options.permissionTier,
+    options.hookNodeCommand,
   );
   const dshPatchYamlContent = generateDshCordisGuardPatchYaml({
     ...options,

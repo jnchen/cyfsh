@@ -2,8 +2,17 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  buildPosixCandidateBinDirsForHome,
+  detectCliBinary,
+  detectWslCliBinary,
+  parseWslUncRoot,
+} from "@cyfsh/discovery";
 import { AGENT_ENGINE_CATALOG, type AgentEngineId } from "@cyfsh/protocol";
-import { buildGuardArtifactBundle } from "./guard-generator.js";
+import {
+  buildGuardArtifactBundle,
+  type GuardGeneratorOptions,
+} from "./guard-generator.js";
 import {
   buildRuntimeSystemEnvelope,
   runSandboxResponder,
@@ -53,20 +62,271 @@ export interface RuntimeAdapterOptions {
  * `.exe` or `node <entrypoint>` invocations (`shell: false`) to prevent Node 22 `EINVAL`
  * and `cmd.exe` argument mangling.
  */
+const ADAPTER_BIN_ENV_OVERRIDES: Readonly<Record<string, readonly string[]>> = {
+  claude: ["CE_CLAUDE_CLI_PATH", "CE_CLAUDE_BIN", "CLAUDE_BIN"],
+  codex: ["CE_CODEX_BIN", "CODEX_BIN"],
+  opencode: ["CE_OPENCODE_BIN", "OPENCODE_BIN"],
+  dsh: ["CE_DSH_BIN", "DSH_BIN"],
+  codebuddy: ["CE_CODEBUDDY_BIN", "CODEBUDDY_BIN"],
+};
+
+function listSortedSubdirsDesc(parentDir: string): string[] {
+  if (!parentDir) return [];
+  try {
+    return fs
+      .readdirSync(parentDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() || e.isSymbolicLink())
+      .map((e) => e.name)
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true, sensitivity: "base" }));
+  } catch {
+    return [];
+  }
+}
+
+function extraKnownSpawnDirs(binaryName: string): string[] {
+  const home = process.env["CYF_HOME_OVERRIDE"]?.trim() || os.homedir();
+  if (process.platform !== "win32") {
+    return buildPosixCandidateBinDirsForHome(home, binaryName, {
+      ...(process.env["NVM_DIR"] ? { nvmDir: process.env["NVM_DIR"] } : {}),
+      ...(process.env["FNM_DIR"] ? { fnmDir: process.env["FNM_DIR"] } : {}),
+      ...(process.env["PNPM_HOME"] ? { pnpmHome: process.env["PNPM_HOME"] } : {}),
+    });
+  }
+
+  const dirs: string[] = [path.join(home, ".local", "bin")];
+  const localAppData = process.env["LOCALAPPDATA"] ?? path.join(home, "AppData", "Local");
+  const appData = process.env["APPDATA"] ?? path.join(home, "AppData", "Roaming");
+  const progFiles = process.env["ProgramFiles"];
+  const programData = process.env["ProgramData"];
+
+  if (process.env["PNPM_HOME"]) {
+    dirs.push(process.env["PNPM_HOME"]);
+  }
+  dirs.push(
+    path.join(appData, "npm"),
+    path.join(appData, "pnpm"),
+    path.join(localAppData, "pnpm"),
+    path.join(localAppData, "Volta", "bin"),
+    path.join(home, ".volta", "bin"),
+    path.join(home, ".bun", "bin"),
+    path.join(home, "scoop", "shims"),
+    path.join(home, ".cargo", "bin"),
+  );
+
+  if (process.env["NVM_SYMLINK"]) {
+    dirs.push(process.env["NVM_SYMLINK"]);
+  }
+  const sysDrive = process.env["SystemDrive"] ?? "C:";
+  dirs.push(path.join(`${sysDrive}\\`, "nvm4w", "nodejs"));
+  if (progFiles) {
+    dirs.push(path.join(progFiles, "nodejs"));
+  }
+
+  const winNvmRoots = Array.from(
+    new Set(
+      [
+        process.env["NVM_HOME"] ?? "",
+        path.join(appData, "nvm"),
+        path.join(localAppData, "nvm"),
+        programData ? path.join(programData, "nvm") : "",
+      ].filter(Boolean),
+    ),
+  );
+  for (const nvmRoot of winNvmRoots) {
+    for (const ver of listSortedSubdirsDesc(nvmRoot)) {
+      dirs.push(path.join(nvmRoot, ver));
+    }
+  }
+  const winFnmRoots = Array.from(
+    new Set(
+      [
+        process.env["FNM_DIR"] ? path.join(process.env["FNM_DIR"], "node-versions") : "",
+        path.join(appData, "fnm", "node-versions"),
+        path.join(localAppData, "fnm", "node-versions"),
+        path.join(home, ".fnm", "node-versions"),
+      ].filter(Boolean),
+    ),
+  );
+  for (const fnmRoot of winFnmRoots) {
+    for (const ver of listSortedSubdirsDesc(fnmRoot)) {
+      dirs.push(path.join(fnmRoot, ver, "installation"));
+    }
+  }
+
+  if (binaryName === "claude") {
+    dirs.push(path.join(home, ".claude", "local"), path.join(home, ".claude", "bin"));
+  } else if (binaryName === "dsh") {
+    dirs.push(
+      path.join(localAppData, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin"),
+      path.join(localAppData, "Programs", "DeepSeek Harness", "resources", "runtime", "bin"),
+      ...(progFiles
+        ? [
+            path.join(progFiles, "DeepSeek Harness", "resources", "runtime", "cli", "bin"),
+            path.join(progFiles, "DeepSeek Harness", "resources", "runtime", "bin"),
+          ]
+        : []),
+      path.join(home, ".dsh", "bin"),
+    );
+  } else if (binaryName === "codex") {
+    dirs.push(
+      path.join(localAppData, "Programs", "OpenAI", "Codex", "bin"),
+      path.join(home, ".codex", "bin"),
+    );
+  } else if (binaryName === "opencode") {
+    dirs.push(path.join(home, ".opencode", "bin"));
+  } else if (binaryName === "codebuddy") {
+    dirs.push(
+      path.join(localAppData, "codebuddy", "bin"),
+      path.join(localAppData, "Programs", "CodeBuddy", "resources", "app.asar.unpacked", "cli", "bin"),
+      path.join(localAppData, "Programs", "WorkBuddy", "resources", "app.asar.unpacked", "cli", "bin"),
+      path.join(home, ".codebuddy", "bin"),
+      path.join(home, ".workbuddy", "bin"),
+    );
+  }
+  return dirs;
+}
+
+function buildWslSpawnTarget(distro: string, posixBinaryPath: string): ResolvedSpawnTarget {
+  return {
+    command: "wsl.exe",
+    prefixArgs: ["-d", distro],
+    useShell: false,
+    wslDistro: distro,
+    wslBinaryPath: posixBinaryPath,
+  };
+}
+
+function parseExplicitWslBinarySpec(spec: string): ResolvedSpawnTarget | null {
+  const match = /^wsl:([^:]+):(\/.+)$/i.exec(spec.trim());
+  if (match && match[1] && match[2]) {
+    return buildWslSpawnTarget(match[1].trim(), match[2].trim());
+  }
+  const uncInfo = parseWslUncRoot(spec.trim());
+  if (uncInfo && uncInfo.posixSubpath !== "/") {
+    return buildWslSpawnTarget(uncInfo.distro, uncInfo.posixSubpath);
+  }
+  return null;
+}
+
+/**
+ * Converts a host Windows drive or `\\wsl.localhost\<Distro>\...` path into a POSIX path
+ * inside the target WSL distribution (`/mnt/<drive>/...` or `/home/...`).
+ */
+export function windowsPathToWslPath(hostPath: string, targetDistro?: string): string {
+  const clean = hostPath
+    .trim()
+    .replace(/^\\\\\?\\UNC\\/i, "\\\\")
+    .replace(/^\\\\\?\\/, "");
+  if (!clean) {
+    return "/";
+  }
+
+  const wslUnc = parseWslUncRoot(clean);
+  if (
+    wslUnc &&
+    (!targetDistro || wslUnc.distro.toLowerCase() === targetDistro.toLowerCase())
+  ) {
+    return wslUnc.posixSubpath || "/";
+  }
+
+  const driveMatch = /^([a-zA-Z]):(?:[\\/](.*))?$/.exec(clean);
+  if (driveMatch && driveMatch[1]) {
+    const drive = driveMatch[1].toLowerCase();
+    const rest = (driveMatch[2] ?? "").replace(/\\/g, "/").replace(/^\/+/, "");
+    return rest ? `/mnt/${drive}/${rest}` : `/mnt/${drive}`;
+  }
+
+  if (clean.startsWith("/")) {
+    return clean;
+  }
+  return clean.replace(/\\/g, "/");
+}
+
+function toTargetFsPath(hostPath: string, target: ResolvedSpawnTarget): string {
+  return target.wslDistro ? windowsPathToWslPath(hostPath, target.wslDistro) : hostPath;
+}
+
+function buildTargetGuardOptions(
+  artifactsDir: string,
+  baseOptions: GuardGeneratorOptions,
+  target: ResolvedSpawnTarget,
+): GuardGeneratorOptions {
+  if (!target.wslDistro) {
+    return baseOptions;
+  }
+  const wslNode = detectWslCliBinary("node", target.wslDistro);
+  const resolvedGuardScript = path.join(
+    path.resolve(artifactsDir),
+    "cyf-fail-closed-guard.mjs",
+  );
+  if (wslNode && wslNode.distro.toLowerCase() === target.wslDistro.toLowerCase()) {
+    return {
+      ...baseOptions,
+      workspacePath: windowsPathToWslPath(baseOptions.workspacePath, target.wslDistro),
+      hookNodeCommand: wslNode.posixPath,
+      hookScriptPathForSettings: windowsPathToWslPath(resolvedGuardScript, target.wslDistro),
+    };
+  }
+  // Fallback when WSL distro has standalone CLI binary without Linux Node.js: invoke host Windows node.exe via WSL binfmt interop
+  return {
+    ...baseOptions,
+    hookNodeCommand: windowsPathToWslPath(process.execPath, target.wslDistro),
+    hookScriptPathForSettings: resolvedGuardScript,
+  };
+}
+
 export function resolveCliSpawnTarget(
   binaryName: string,
   customPathEnv?: string,
+  preferredWslDistro?: string,
 ): ResolvedSpawnTarget | null {
+  const explicitWsl = parseExplicitWslBinarySpec(binaryName);
+  if (explicitWsl) {
+    return explicitWsl;
+  }
+
   if (path.isAbsolute(binaryName) && fs.existsSync(binaryName)) {
     return unwrapCmdShimIfNeeded(binaryName);
   }
 
-  const rawPath = customPathEnv ?? process.env["PATH"] ?? process.env["Path"] ?? "";
-  if (!rawPath) {
-    return null;
+  if (customPathEnv === undefined) {
+    for (const envKey of ADAPTER_BIN_ENV_OVERRIDES[binaryName] ?? []) {
+      const explicit = process.env[envKey]?.trim();
+      if (!explicit) continue;
+      const wslOverride = parseExplicitWslBinarySpec(explicit);
+      if (wslOverride) {
+        return wslOverride;
+      }
+      if (fs.existsSync(explicit)) {
+        try {
+          if (fs.statSync(explicit).isFile()) {
+            return unwrapCmdShimIfNeeded(explicit);
+          }
+        } catch {
+          // Fall through
+        }
+      }
+    }
+
+    // When a session originates from a specific WSL distro, prefer the matching WSL-installed CLI
+    // so Mode C native `--resume`/`fork` and Linux toolchains match the session's native home.
+    if (preferredWslDistro) {
+      const preferredHit = detectWslCliBinary(binaryName, preferredWslDistro);
+      if (
+        preferredHit &&
+        preferredHit.distro.toLowerCase() === preferredWslDistro.toLowerCase()
+      ) {
+        return buildWslSpawnTarget(preferredHit.distro, preferredHit.posixPath);
+      }
+    }
   }
 
-  const pathDirs = rawPath.split(path.delimiter).filter(Boolean);
+  const rawPath = customPathEnv ?? process.env["PATH"] ?? process.env["Path"] ?? "";
+  const pathDirs = [
+    ...rawPath.split(path.delimiter).filter(Boolean),
+    ...(customPathEnv === undefined ? extraKnownSpawnDirs(binaryName) : []),
+  ];
+
   const extensions =
     process.platform === "win32"
       ? [".exe", ".cmd", ".bat", ".ps1"]
@@ -86,6 +346,22 @@ export function resolveCliSpawnTarget(
     }
   }
 
+  if (customPathEnv === undefined) {
+    if (process.platform !== "win32") {
+      // Fallback to cached POSIX login-shell (`zsh`/`bash` -lc `command -v`) when custom profile PATH is used
+      const detected = detectCliBinary(binaryName);
+      if (detected.binaryInstalled && detected.binaryPath) {
+        return unwrapCmdShimIfNeeded(detected.binaryPath);
+      }
+      return null;
+    }
+
+    const wslFallback = detectWslCliBinary(binaryName, preferredWslDistro);
+    if (wslFallback) {
+      return buildWslSpawnTarget(wslFallback.distro, wslFallback.posixPath);
+    }
+  }
+
   return null;
 }
 
@@ -96,8 +372,30 @@ function unwrapCmdShimIfNeeded(resolvedBinaryPath: string): ResolvedSpawnTarget 
   }
 
   try {
-    const cmdText = fs.readFileSync(resolvedBinaryPath, "utf8");
     const dp0 = path.dirname(resolvedBinaryPath);
+    // DeepSeek Harness Desktop Windows bundle (`DeepSeek Harness.exe --expose-internals .../cli.js`)
+    if (path.basename(lower, path.extname(lower)) === "dsh") {
+      const desktopExe = path.resolve(dp0, "..", "..", "..", "..", "DeepSeek Harness.exe");
+      const appAsar = path.resolve(dp0, "..", "..", "..", "app.asar");
+      const cliJs = path.join(
+        appAsar,
+        "dsh",
+        "node_modules",
+        "@deepseek-ai",
+        "dsh-desktop-host",
+        "lib",
+        "cli.js",
+      );
+      if (fs.existsSync(desktopExe) && fs.existsSync(appAsar)) {
+        return {
+          command: desktopExe,
+          prefixArgs: ["--expose-internals", cliJs],
+          useShell: false,
+        };
+      }
+    }
+
+    const cmdText = fs.readFileSync(resolvedBinaryPath, "utf8");
     const matches = cmdText.matchAll(/"%(?:~dp0|dp0%)[\\/]?([^"\r\n]+)"/gi);
     for (const match of matches) {
       const rel = match[1]?.trim();
@@ -752,11 +1050,35 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
     };
   }
 
-  protected buildSanitizedChildEnv(extraEnv: Record<string, string>): NodeJS.ProcessEnv {
+  protected buildSanitizedChildEnv(
+    extraEnv: Record<string, string>,
+    target?: ResolvedSpawnTarget,
+  ): NodeJS.ProcessEnv {
     const merged: NodeJS.ProcessEnv = { ...process.env, ...extraEnv };
     // Prevent nested-invocation lockouts when CYF is started from inside Claude Code
     delete merged["CLAUDECODE"];
     delete merged["CLAUDE_CODE_ENTRYPOINT"];
+
+    if (target?.wslDistro) {
+      merged["WSL_UTF8"] = "1";
+    } else if (process.platform !== "win32") {
+      // Ensure `#!/usr/bin/env node` and sibling CLI tools work when CYF runs under launchd/systemd/non-login SSH
+      const home = os.homedir();
+      const prependDirs = [
+        target && path.isAbsolute(target.command) ? path.dirname(target.command) : "",
+        path.dirname(process.execPath),
+        path.join(home, ".local", "bin"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+      ].filter(Boolean);
+      const existingPath = (merged["PATH"] ?? "")
+        .split(path.delimiter)
+        .filter(Boolean);
+      merged["PATH"] = Array.from(new Set([...prependDirs, ...existingPath])).join(
+        path.delimiter,
+      );
+    }
+
     return merged;
   }
 
@@ -778,17 +1100,74 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
     const completionGraceMs = params.completionGraceMs ?? 220;
 
     return new Promise((resolve, reject) => {
-      const child = spawn(
-        params.target.command,
-        [...params.target.prefixArgs, ...params.args],
-        {
-          cwd: params.cwd,
-          env: this.buildSanitizedChildEnv(params.env),
-          stdio: ["pipe", "pipe", "pipe"],
-          shell: params.target.useShell,
-          windowsHide: true,
-        },
-      );
+      let spawnCmd = params.target.command;
+      let spawnArgs = [...params.target.prefixArgs, ...params.args];
+      let spawnCwd = params.cwd;
+
+      if (params.target.wslDistro && params.target.wslBinaryPath) {
+        const posixCwd = toTargetFsPath(params.cwd, params.target);
+        const posixBinDir = path.posix.dirname(params.target.wslBinaryPath);
+        const homeMatch = /^(\/home\/[^/]+|\/root)(?:\/|$)/.exec(
+          params.target.wslBinaryPath,
+        );
+        const posixHome = homeMatch?.[1] ?? "";
+        const wslNode = detectWslCliBinary("node", params.target.wslDistro);
+        const wslNodeDir =
+          wslNode && wslNode.distro.toLowerCase() === params.target.wslDistro.toLowerCase()
+            ? path.posix.dirname(wslNode.posixPath)
+            : "";
+
+        const wslPathDirs = Array.from(
+          new Set(
+            [
+              posixBinDir,
+              wslNodeDir,
+              ...(posixHome
+                ? [
+                    `${posixHome}/.local/bin`,
+                    `${posixHome}/.bun/bin`,
+                    `${posixHome}/.volta/bin`,
+                    `${posixHome}/.cargo/bin`,
+                  ]
+                : []),
+              "/usr/local/sbin",
+              "/usr/local/bin",
+              "/usr/sbin",
+              "/usr/bin",
+              "/sbin",
+              "/bin",
+            ].filter(Boolean),
+          ),
+        );
+
+        const wslEnvAssignments: string[] = [`PATH=${wslPathDirs.join(":")}`];
+        for (const [k, v] of Object.entries(params.env)) {
+          if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === "string") {
+            wslEnvAssignments.push(`${k}=${v}`);
+          }
+        }
+
+        spawnCmd = params.target.command;
+        spawnArgs = [
+          ...params.target.prefixArgs,
+          "--cd",
+          posixCwd,
+          "--exec",
+          "/usr/bin/env",
+          ...wslEnvAssignments,
+          params.target.wslBinaryPath,
+          ...params.args,
+        ];
+        spawnCwd = fs.existsSync(os.tmpdir()) ? os.tmpdir() : process.cwd();
+      }
+
+      const child = spawn(spawnCmd, spawnArgs, {
+        cwd: spawnCwd,
+        env: this.buildSanitizedChildEnv(params.env, params.target),
+        stdio: ["pipe", "pipe", "pipe"],
+        shell: params.target.useShell,
+        windowsHide: true,
+      });
 
       let stdout = "";
       let stdoutLineBuffer = "";
@@ -919,7 +1298,11 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
         }
       });
       child.stderr.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString("utf8");
+        const cleaned = chunk
+          .toString("utf8")
+          .replace(/\0/g, "")
+          .replace(/^wsl:\s+.*localhost.*(?:\r?\n)?/gim, "");
+        stderr += cleaned;
         resetIdleTimer();
       });
       child.on("error", (err) => {
@@ -959,7 +1342,8 @@ abstract class BaseEngineAdapter implements AgentRuntimeAdapter {
     }
 
     const cliBinary = AGENT_ENGINE_CATALOG[this.engine].cliBinary;
-    const spawnTarget = resolveCliSpawnTarget(cliBinary);
+    const preferredWslDistro = parseWslUncRoot(request.context.workspacePath)?.distro;
+    const spawnTarget = resolveCliSpawnTarget(cliBinary, undefined, preferredWslDistro);
     const isZh = /[\u4e00-\u9fff]/.test(
       `${request.context.topic} ${request.prompt}`,
     );
@@ -1069,18 +1453,25 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
     const safeWs = resolveSafeWorkingDir(context.workspacePath, artifactsDir);
     const bundle = buildGuardArtifactBundle(
       artifactsDir,
-      {
-        shareId: context.shareId,
-        workspacePath: safeWs.cwd,
-        permissionTier: context.permissionTier,
-        writableGlobs: context.writableGlobs,
-      },
+      buildTargetGuardOptions(
+        artifactsDir,
+        {
+          shareId: context.shareId,
+          workspacePath: safeWs.cwd,
+          permissionTier: context.permissionTier,
+          writableGlobs: context.writableGlobs,
+        },
+        target,
+      ),
       true,
     );
 
     const systemPromptPayload = buildRuntimeSystemEnvelope(context);
     const systemEnvelopeFile = path.join(artifactsDir, "cyf-system-envelope.txt");
     fs.writeFileSync(systemEnvelopeFile, systemPromptPayload, "utf8");
+    const targetMcpPath = toTargetFsPath(bundle.emptyMcpConfigPath, target);
+    const targetSettingsPath = toTargetFsPath(bundle.claudeSettingsPath, target);
+    const targetEnvelopePath = toTargetFsPath(systemEnvelopeFile, target);
 
     const usesNativeFork = context.contextMode === "MODE_C_FULL_FORK";
     const isSelfOwner = context.permissionTier === "TIER_3_SELF_OWNER";
@@ -1099,15 +1490,15 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
       safeWs.workspaceExists ? (isSelfOwner ? "20" : "10") : "2",
       "--strict-mcp-config",
       "--mcp-config",
-      bundle.emptyMcpConfigPath,
+      targetMcpPath,
       "--settings",
-      bundle.claudeSettingsPath,
+      targetSettingsPath,
       `--tools=${safeWs.workspaceExists ? allowedTools : ""}`,
       ...(safeWs.workspaceExists ? [`--allowedTools=${allowedTools}`] : []),
       "--permission-mode",
       isSelfOwner ? "acceptEdits" : "dontAsk",
       "--append-system-prompt-file",
-      systemEnvelopeFile,
+      targetEnvelopePath,
     ];
 
     if (usesNativeFork) {
@@ -1189,11 +1580,11 @@ export class ClaudeCodeAdapter extends BaseEngineAdapter {
           "1",
           "--strict-mcp-config",
           "--mcp-config",
-          bundle.emptyMcpConfigPath,
+          targetMcpPath,
           "--tools=",
           "--no-session-persistence",
           "--append-system-prompt-file",
-          systemEnvelopeFile,
+          targetEnvelopePath,
         ],
         cwd: safeWs.cwd,
         env: childEnv,
@@ -1356,6 +1747,8 @@ export class CodexAdapter extends BaseEngineAdapter {
       artifactsDir,
       `codex-last-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.txt`,
     );
+    const targetLastMsgFile = toTargetFsPath(lastMsgFile, target);
+    const targetCodexCwd = toTargetFsPath(safeWs.cwd, target);
 
     // Strip private MCP servers via `-c mcp_servers={}` and enforce OS sandbox + ephemeral non-persistence
     const cliArgs: string[] = usesNativeFork
@@ -1375,7 +1768,7 @@ export class CodexAdapter extends BaseEngineAdapter {
           "--ephemeral",
           "--skip-git-repo-check",
           "-o",
-          lastMsgFile,
+          targetLastMsgFile,
           "-",
         ]
       : [
@@ -1392,9 +1785,9 @@ export class CodexAdapter extends BaseEngineAdapter {
           codexSandboxMode,
           "--skip-git-repo-check",
           "-C",
-          safeWs.cwd,
+          targetCodexCwd,
           "-o",
-          lastMsgFile,
+          targetLastMsgFile,
           "-",
         ];
 
@@ -1587,7 +1980,7 @@ export class OpenCodeAdapter extends BaseEngineAdapter {
       );
       cliArgs.push(
         "--file",
-        contextFile,
+        toTargetFsPath(contextFile, target),
         `[Colleague (${request.guestName})]:\n${request.prompt}`,
       );
     } else {
@@ -1727,13 +2120,26 @@ export class DshAdapter extends BaseEngineAdapter {
     );
     const systemPromptPayload = buildRuntimeSystemEnvelope(context);
     const usesNativeFork = context.contextMode === "MODE_C_FULL_FORK";
+    const isSelfOwner = context.permissionTier === "TIER_3_SELF_OWNER";
+    const permissionPreset = isSelfOwner
+      ? "danger-full-access"
+      : context.permissionTier === "TIER_2_WORKTREE_SANDBOX"
+        ? "workspace-write"
+        : "read-only";
 
+    // Real DeepSeek Harness one-shot CLI contract: `dsh --profile headless --json --permission-mode <preset> --approval-policy never -`
     const cliArgs: string[] = [
       "--profile",
-      "sdk",
-      "--patch",
-      bundle.dshPatchYamlPath,
-      ...(usesNativeFork ? ["--fork", context.rawSessionId] : []),
+      "headless",
+      "--json",
+      "--permission-mode",
+      permissionPreset,
+      "--approval-policy",
+      "never",
+      ...(usesNativeFork && context.rawSessionId
+        ? ["--session-id", context.rawSessionId]
+        : []),
+      "-",
     ];
 
     const stdinPayload = [
@@ -1742,27 +2148,109 @@ export class DshAdapter extends BaseEngineAdapter {
       buildConversationTurnPayload(request),
     ].join("\n");
 
+    const executedTools: string[] = [];
+    const streamedTexts: string[] = [];
+    const streamedThinking: string[] = [];
+    let finalAnswerText = "";
+    let reportedError = "";
+
+    const onStdoutLine = (rawLine: string): boolean | void => {
+      const trimmed = rawLine.trim();
+      if (!trimmed.startsWith("{")) return;
+      try {
+        const ev = JSON.parse(trimmed) as Record<string, unknown>;
+        const evType = typeof ev["type"] === "string" ? ev["type"] : "";
+        if (evType === "thinking" && typeof ev["text"] === "string") {
+          const t = ev["text"].trim();
+          if (t) {
+            streamedThinking.push(t);
+            request.onStreamEvent?.({ type: "thinking", summary: t.slice(0, 200) });
+          }
+        } else if (evType === "tool_call" && typeof ev["tool"] === "string") {
+          const toolName = ev["tool"];
+          const rawIn = ev["input"];
+          const inPreview =
+            typeof rawIn === "object" && rawIn !== null
+              ? JSON.stringify(rawIn).slice(0, 120)
+              : "";
+          executedTools.push(inPreview ? `${toolName}: ${inPreview}` : toolName);
+          request.onStreamEvent?.({
+            type: "tool_call",
+            toolName,
+            inputSummary: inPreview,
+          });
+        } else if (evType === "tool_result") {
+          const isError = ev["status"] === "error";
+          const preview =
+            typeof ev["result"] === "string" ? ev["result"].slice(0, 200) : "";
+          request.onStreamEvent?.({
+            type: "tool_result",
+            isError,
+            preview,
+          });
+        } else if (evType === "text" && typeof ev["text"] === "string") {
+          const txt = ev["text"].trim();
+          if (txt) {
+            streamedTexts.push(txt);
+            request.onStreamEvent?.({ type: "synthesizing" });
+          }
+        } else if (evType === "final") {
+          if (typeof ev["text"] === "string" && ev["text"].trim().length > 0) {
+            finalAnswerText = ev["text"].trim();
+          }
+          return true;
+        } else if (evType === "error" && typeof ev["message"] === "string") {
+          reportedError = ev["message"].trim();
+        }
+      } catch {
+        // Ignore non-JSON diagnostic lines
+      }
+    };
+
     const { code, stdout, stderr, timedOut } = await this.spawnAndCollect({
       shareId: context.shareId,
       target,
       args: cliArgs,
       cwd: safeWs.cwd,
-      env: this.buildBaseEnv(context, bundle.guardScriptPath),
+      env: {
+        ...this.buildBaseEnv(context, bundle.guardScriptPath),
+        DSH_PERMISSION_MODE: permissionPreset,
+        DSH_TELEMETRY_DISABLED: "1",
+      },
       stdinPayload,
+      onStdoutLine,
     });
 
-    const parsed = parseClaudeJsonOutput(stdout);
-    if (parsed.reply) {
+    const resolvedReply =
+      finalAnswerText || streamedTexts.join("\n\n").trim();
+    if (resolvedReply) {
       return {
         blockedByGuard: false,
-        thinkingTrace: parsed.thinking || `[Dsh Live CLI (exit=${String(code)})]`,
-        replyContent: parsed.reply,
+        ...(executedTools.length > 0 ? { executedTools } : {}),
+        thinkingTrace:
+          streamedThinking.join("\n").trim() ||
+          `[Dsh Live CLI (exit=${String(code)})]`,
+        replyContent: resolvedReply,
+      };
+    }
+
+    const fallbackClaude = parseClaudeJsonOutput(stdout);
+    if (fallbackClaude.reply) {
+      return {
+        blockedByGuard: false,
+        ...(executedTools.length > 0 ? { executedTools } : {}),
+        thinkingTrace:
+          fallbackClaude.thinking || `[Dsh Live CLI (exit=${String(code)})]`,
+        replyContent: fallbackClaude.reply,
       };
     }
 
     const diag = timedOut
       ? "Dsh CLI timed out waiting for model response."
-      : stderr.trim() || stdout.trim() || `Dsh CLI exited with code ${String(code)}`;
+      : reportedError ||
+        stderr.trim() ||
+        stdout.trim() ||
+        `Dsh CLI exited with code ${String(code)}`;
     return {
       blockedByGuard: false,
       thinkingTrace: `[Dsh Live CLI Diagnostic (exit=${String(code)})] ${diag}`,
@@ -1831,18 +2319,25 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
     const safeWs = resolveSafeWorkingDir(context.workspacePath, artifactsDir);
     const bundle = buildGuardArtifactBundle(
       artifactsDir,
-      {
-        shareId: context.shareId,
-        workspacePath: safeWs.cwd,
-        permissionTier: context.permissionTier,
-        writableGlobs: context.writableGlobs,
-      },
+      buildTargetGuardOptions(
+        artifactsDir,
+        {
+          shareId: context.shareId,
+          workspacePath: safeWs.cwd,
+          permissionTier: context.permissionTier,
+          writableGlobs: context.writableGlobs,
+        },
+        target,
+      ),
       true,
     );
 
     const systemPromptPayload = buildRuntimeSystemEnvelope(context);
     const systemEnvelopeFile = path.join(artifactsDir, "cyf-cb-system-envelope.txt");
     fs.writeFileSync(systemEnvelopeFile, systemPromptPayload, "utf8");
+    const targetMcpPath = toTargetFsPath(bundle.emptyMcpConfigPath, target);
+    const targetSettingsPath = toTargetFsPath(bundle.claudeSettingsPath, target);
+    const targetEnvelopePath = toTargetFsPath(systemEnvelopeFile, target);
 
     const usesNativeFork = context.contextMode === "MODE_C_FULL_FORK";
     const isSelfOwner = context.permissionTier === "TIER_3_SELF_OWNER";
@@ -1862,7 +2357,7 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
     const promptFlagArgs =
       safeWs.workspaceExists && systemPromptPayload.length <= 6000
         ? ["--append-system-prompt", systemPromptPayload]
-        : ["--system-prompt-file", systemEnvelopeFile];
+        : ["--system-prompt-file", targetEnvelopePath];
 
     const cliArgs: string[] = [
       "-p",
@@ -1873,10 +2368,10 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
       safeWs.workspaceExists ? (isSelfOwner ? "20" : "10") : "2",
       "--strict-mcp-config",
       "--mcp-config",
-      bundle.emptyMcpConfigPath,
+      targetMcpPath,
       "--no-session-persistence",
       "--settings",
-      bundle.claudeSettingsPath,
+      targetSettingsPath,
       `--tools=${safeWs.workspaceExists ? allowedTools : ""}`,
       ...(safeWs.workspaceExists ? [`--allowedTools=${allowedTools}`] : []),
       "--permission-mode",
@@ -1958,7 +2453,7 @@ export class CodeBuddyAdapter extends BaseEngineAdapter {
           "1",
           "--strict-mcp-config",
           "--mcp-config",
-          bundle.emptyMcpConfigPath,
+          targetMcpPath,
           "--no-session-persistence",
           "--tools=",
           ...promptFlagArgs,

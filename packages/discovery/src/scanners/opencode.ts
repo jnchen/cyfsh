@@ -12,6 +12,7 @@ import type {
 import {
   asNonEmptyString,
   deriveSessionTitle,
+  discoverWslDistroHomes,
   type EnginePreparedScan,
   type EngineScanResult,
   extractWorkspaceName,
@@ -23,6 +24,7 @@ import {
   isPlaceholderSessionTitle,
   isRegularFile,
   type JsonRecord,
+  normalizeSessionWorkspacePath,
   parseTimestampToIso,
   runWithConcurrency,
   safeStatDates,
@@ -72,25 +74,56 @@ export function resolveOpenCodePaths(customRoot?: string): ProbePaths {
     };
   }
 
-  const dbCandidates: string[] = [];
-  const legacySessionDirs: string[] = [];
+  const home = process.env.CYF_HOME_OVERRIDE?.trim() || os.homedir();
+  const rawDbCandidates: string[] = [];
+  const rawLegacyDirs: string[] = [];
 
   const addBaseDir = (baseDir: string | undefined): void => {
     if (!baseDir) {
       return;
     }
     const opencodeDir = path.join(baseDir, "opencode");
-    dbCandidates.push(path.join(opencodeDir, "opencode.db"));
-    legacySessionDirs.push(path.join(opencodeDir, "storage", "session"));
+    rawDbCandidates.push(path.join(opencodeDir, "opencode.db"));
+    rawLegacyDirs.push(path.join(opencodeDir, "storage", "session"));
   };
 
   addBaseDir(asNonEmptyString(process.env.XDG_DATA_HOME));
-  addBaseDir(path.join(os.homedir(), ".local", "share"));
+  addBaseDir(path.join(home, ".local", "share"));
+  // macOS native Application Support & XDG/dotfile fallbacks
+  addBaseDir(path.join(home, "Library", "Application Support"));
+  addBaseDir(asNonEmptyString(process.env.XDG_CONFIG_HOME));
+  addBaseDir(path.join(home, ".config"));
+  rawDbCandidates.push(path.join(home, ".opencode", "opencode.db"));
+  rawLegacyDirs.push(path.join(home, ".opencode", "storage", "session"));
   addBaseDir(asNonEmptyString(process.env.LOCALAPPDATA));
   addBaseDir(asNonEmptyString(process.env.APPDATA));
 
+  // WSL distributions on Windows
+  for (const wslHome of discoverWslDistroHomes()) {
+    addBaseDir(path.join(wslHome.uncHome, ".local", "share"));
+    addBaseDir(path.join(wslHome.uncHome, ".config"));
+    rawDbCandidates.push(path.join(wslHome.uncHome, ".opencode", "opencode.db"));
+    rawLegacyDirs.push(path.join(wslHome.uncHome, ".opencode", "storage", "session"));
+  }
+
+  const dedupPaths = (items: string[]): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+      const key = process.platform === "win32" ? item.toLowerCase() : item;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(item);
+      }
+    }
+    return out;
+  };
+
+  const dbCandidates = dedupPaths(rawDbCandidates);
+  const legacySessionDirs = dedupPaths(rawLegacyDirs);
+
   const primaryRoot =
-    dbCandidates[0] ?? path.join(os.homedir(), ".local", "share", "opencode", "opencode.db");
+    dbCandidates[0] ?? path.join(home, ".local", "share", "opencode", "opencode.db");
 
   return { primaryRoot, dbCandidates, legacySessionDirs };
 }
@@ -161,16 +194,53 @@ function getPooledTableColumns(db: DatabaseSync, dbPath: string, tableName: stri
   return colsSet;
 }
 
+async function runWithTempSqliteSnapshot<T>(
+  dbPath: string,
+  stat: { size: number } | null,
+  originalError: unknown,
+  reader: (db: DatabaseSync) => T,
+): Promise<T> {
+  // Never copy multi-hundred-MB databases into tmpdir
+  if (!stat || stat.size > 128 * 1024 * 1024) {
+    throw originalError;
+  }
+  const snapDir = path.join(
+    os.tmpdir(),
+    `cyf-sqlite-snap-${crypto.randomUUID()}`,
+  );
+  await fsp.mkdir(snapDir, { recursive: true });
+  const snapDbPath = path.join(snapDir, path.basename(dbPath));
+  try {
+    await fsp.copyFile(dbPath, snapDbPath);
+    for (const suffix of ["-wal", "-shm"]) {
+      const sidecar = `${dbPath}${suffix}`;
+      if (await isRegularFile(sidecar)) {
+        await fsp.copyFile(sidecar, `${snapDbPath}${suffix}`);
+      }
+    }
+    const snapDb = new DatabaseSync(snapDbPath, { readOnly: true, timeout: 2000 });
+    try {
+      return reader(snapDb);
+    } finally {
+      snapDb.close();
+    }
+  } finally {
+    await fsp.rm(snapDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 export async function withReadOnlySqlite<T>(
   dbPath: string,
   reader: (db: DatabaseSync) => T,
 ): Promise<T> {
   const stat = await fsp.stat(dbPath).catch(() => null);
   const resolvedKey = path.resolve(dbPath);
+  const isUncOrNetworkPath =
+    dbPath.startsWith("\\\\") || dbPath.startsWith("//");
 
-  // Pool multi-ten-MB / multi-GB production SQLite handles for 15s to avoid re-mapping giant -shm WAL indexes on every click,
-  // while immediately closing small (<10MB) databases so temporary unit-test directories on Windows never hold file locks.
-  if (stat && stat.size >= LARGE_SQLITE_POOL_THRESHOLD_BYTES) {
+  // Pool multi-ten-MB / multi-GB local SQLite handles for 15s to avoid re-mapping giant -shm WAL indexes on every click,
+  // while skipping handle pooling on WSL 9P / UNC shares (where WAL -shm byte-range locks fail on first query) and small (<10MB) DBs.
+  if (!isUncOrNetworkPath && stat && stat.size >= LARGE_SQLITE_POOL_THRESHOLD_BYTES) {
     const existing = pooledReadOnlyDbs.get(resolvedKey);
     if (existing) {
       clearTimeout(existing.idleTimer);
@@ -183,64 +253,75 @@ export async function withReadOnlySqlite<T>(
         }
       }, 15_000);
       existing.idleTimer.unref?.();
-      return reader(existing.db);
+      try {
+        return reader(existing.db);
+      } catch (poolReadErr) {
+        clearTimeout(existing.idleTimer);
+        pooledReadOnlyDbs.delete(resolvedKey);
+        try {
+          existing.db.close();
+        } catch {
+          // Ignore
+        }
+        return runWithTempSqliteSnapshot(dbPath, stat, poolReadErr, reader);
+      }
     }
 
-    const pooledDb = new DatabaseSync(resolvedKey, { readOnly: true, timeout: 2000 });
-    const idleTimer = setTimeout(() => {
-      pooledReadOnlyDbs.delete(resolvedKey);
+    try {
+      const pooledDb = new DatabaseSync(resolvedKey, { readOnly: true, timeout: 2000 });
+      const idleTimer = setTimeout(() => {
+        pooledReadOnlyDbs.delete(resolvedKey);
+        try {
+          pooledDb.close();
+        } catch {
+          // Ignore
+        }
+      }, 15_000);
+      idleTimer.unref?.();
+      pooledReadOnlyDbs.set(resolvedKey, {
+        db: pooledDb,
+        idleTimer,
+        tableCols: new Map(),
+      });
       try {
-        pooledDb.close();
-      } catch {
-        // Ignore
+        return reader(pooledDb);
+      } catch (firstReadErr) {
+        clearTimeout(idleTimer);
+        pooledReadOnlyDbs.delete(resolvedKey);
+        try {
+          pooledDb.close();
+        } catch {
+          // Ignore
+        }
+        throw firstReadErr;
       }
-    }, 15_000);
-    idleTimer.unref?.();
-    pooledReadOnlyDbs.set(resolvedKey, {
-      db: pooledDb,
-      idleTimer,
-      tableCols: new Map(),
-    });
-    return reader(pooledDb);
+    } catch (poolErr) {
+      return runWithTempSqliteSnapshot(dbPath, stat, poolErr, reader);
+    }
   }
 
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 2000 });
-  } catch (openErr) {
-    // Never copy multi-hundred-MB databases into tmpdir
-    if (!stat || stat.size > 128 * 1024 * 1024) {
-      throw openErr;
-    }
-    const snapDir = path.join(
-      os.tmpdir(),
-      `cyf-sqlite-snap-${crypto.randomUUID()}`,
-    );
-    await fsp.mkdir(snapDir, { recursive: true });
-    const snapDbPath = path.join(snapDir, path.basename(dbPath));
-    try {
-      await fsp.copyFile(dbPath, snapDbPath);
-      for (const suffix of ["-wal", "-shm"]) {
-        const sidecar = `${dbPath}${suffix}`;
-        if (await isRegularFile(sidecar)) {
-          await fsp.copyFile(sidecar, `${snapDbPath}${suffix}`);
-        }
-      }
-      const snapDb = new DatabaseSync(snapDbPath, { readOnly: true, timeout: 2000 });
-      try {
-        return reader(snapDb);
-      } finally {
-        snapDb.close();
-      }
-    } finally {
-      await fsp.rm(snapDir, { recursive: true, force: true }).catch(() => undefined);
-    }
-  }
-
-  try {
     return reader(db);
+  } catch (directErr) {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // Ignore
+      }
+      db = undefined;
+    }
+    return runWithTempSqliteSnapshot(dbPath, stat, directErr, reader);
   } finally {
-    db.close();
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // Ignore
+      }
+    }
   }
 }
 
@@ -431,7 +512,10 @@ function extractSessionSummariesFromOpenCodeDb(
       asNonEmptyString(sData?.cwd) ??
       projectInfo?.worktree ??
       "/unknown-workspace";
-    const workspacePath = rawWorkspace.trim() || "/unknown-workspace";
+    const workspacePath = normalizeSessionWorkspacePath(
+      rawWorkspace.trim() || "/unknown-workspace",
+      dbPath,
+    );
     const workspaceName = extractWorkspaceName(workspacePath);
 
     let explicitTitle =
@@ -1017,9 +1101,6 @@ export async function prepareOpenCodeScan(
         storageDetected = true;
       }
       activeDbs.push(candidateDb);
-      if (!customRoot) {
-        break;
-      }
     }
   }
 

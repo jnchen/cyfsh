@@ -15,6 +15,7 @@ import {
   parseClaudeJsonOutput,
   resolveCliSpawnTarget,
   resolveSafeWorkingDir,
+  windowsPathToWslPath,
   type RuntimeInjectedContext,
 } from "../src/index.js";
 
@@ -346,6 +347,22 @@ describe("@cyfsh/adapters — Real Fail-Closed Hook Execution & Sandbox Triggers
       expect(resolvedJs?.command).toBe(process.execPath);
       expect(resolvedJs?.prefixArgs).toEqual([innerJs]);
       expect(resolvedJs?.useShell).toBe(false);
+
+      // DeepSeek Harness Desktop bundle layout (`DeepSeek Harness.exe --expose-internals .../cli.js`)
+      const dshRoot = createTempWorkspace();
+      const dshDesktopExe = path.join(dshRoot, "DeepSeek Harness.exe");
+      const dshAsarDir = path.join(dshRoot, "resources", "app.asar");
+      const dshCliBinDir = path.join(dshRoot, "resources", "runtime", "cli", "bin");
+      fs.mkdirSync(dshAsarDir, { recursive: true });
+      fs.mkdirSync(dshCliBinDir, { recursive: true });
+      fs.writeFileSync(dshDesktopExe, "stub-electron", "utf8");
+      fs.writeFileSync(path.join(dshCliBinDir, "dsh.cmd"), "@ECHO off\r\n", "utf8");
+
+      const resolvedDshDesktop = resolveCliSpawnTarget("dsh", dshCliBinDir);
+      expect(resolvedDshDesktop).not.toBeNull();
+      expect(resolvedDshDesktop?.command).toBe(dshDesktopExe);
+      expect(resolvedDshDesktop?.prefixArgs[0]).toBe("--expose-internals");
+      expect(resolvedDshDesktop?.useShell).toBe(false);
     } else {
       const resolvedAbs = resolveCliSpawnTarget(innerExe);
       expect(resolvedAbs?.command).toBe(innerExe);
@@ -467,5 +484,57 @@ describe("@cyfsh/adapters — Real Fail-Closed Hook Execution & Sandbox Triggers
         }),
       ).status,
     ).toBe(2);
+  });
+
+  it("resolves WSL CLI spawn targets and translates Windows & UNC paths to WSL POSIX paths", () => {
+    expect(windowsPathToWslPath("C:\\Codes\\ai\\do-yourself", "Ubuntu-24.04")).toBe(
+      "/mnt/c/Codes/ai/do-yourself",
+    );
+    expect(
+      windowsPathToWslPath(
+        "\\\\wsl.localhost\\Ubuntu-24.04\\home\\alice\\my-repo",
+        "Ubuntu-24.04",
+      ),
+    ).toBe("/home/alice/my-repo");
+
+    const explicitSpec = resolveCliSpawnTarget(
+      "wsl:Ubuntu-24.04:/home/alice/.nvm/versions/node/v22.14.0/bin/dsh",
+    );
+    expect(explicitSpec).toEqual({
+      command: "wsl.exe",
+      prefixArgs: ["-d", "Ubuntu-24.04"],
+      useShell: false,
+      wslDistro: "Ubuntu-24.04",
+      wslBinaryPath: "/home/alice/.nvm/versions/node/v22.14.0/bin/dsh",
+    });
+
+    const uncSpec = resolveCliSpawnTarget(
+      "\\\\wsl.localhost\\Ubuntu-24.04\\home\\alice\\.local\\bin\\claude",
+    );
+    expect(uncSpec).toEqual({
+      command: "wsl.exe",
+      prefixArgs: ["-d", "Ubuntu-24.04"],
+      useShell: false,
+      wslDistro: "Ubuntu-24.04",
+      wslBinaryPath: "/home/alice/.local/bin/claude",
+    });
+
+    const mockWslRoot = createTempWorkspace();
+    const wslUserBin = path.join(mockWslRoot, "home", "dev", ".opencode", "bin");
+    fs.mkdirSync(wslUserBin, { recursive: true });
+    fs.writeFileSync(path.join(wslUserBin, "opencode"), "#!/bin/sh\n", "utf8");
+
+    const prevWslRoots = process.env["CYF_WSL_ROOTS"];
+    process.env["CYF_WSL_ROOTS"] = `Ubuntu-24.04=${mockWslRoot}`;
+    try {
+      const preferred = resolveCliSpawnTarget("opencode", undefined, "Ubuntu-24.04");
+      expect(preferred).not.toBeNull();
+      expect(preferred?.command).toBe("wsl.exe");
+      expect(preferred?.wslDistro).toBe("Ubuntu-24.04");
+      expect(preferred?.wslBinaryPath).toBe("/home/dev/.opencode/bin/opencode");
+    } finally {
+      if (prevWslRoots === undefined) delete process.env["CYF_WSL_ROOTS"];
+      else process.env["CYF_WSL_ROOTS"] = prevWslRoots;
+    }
   });
 });

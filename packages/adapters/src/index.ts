@@ -1,4 +1,4 @@
-export const ADAPTERS_VERSION = "0.3.6";
+export const ADAPTERS_VERSION = "0.3.7";
 
 export type {
   AcpPermissionCheckInput,
@@ -49,5 +49,6 @@ export {
   resolveCliSpawnTarget,
   resolveSafeWorkingDir,
   RuntimeAdapterRegistry,
+  windowsPathToWslPath,
   type RuntimeAdapterOptions,
 } from "./adapters.js";

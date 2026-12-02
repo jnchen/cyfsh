@@ -5,10 +5,13 @@ import { DatabaseSync } from "node:sqlite";
 import { zstdCompressSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  buildPosixCandidateBinDirsForHome,
   buildSanitizedCapsule,
   createDiscoveryRegistry,
   decodeEncodedCwd,
+  detectWslCliBinary,
   type DiscoveryOptions,
+  normalizeSessionWorkspacePath,
   redactSecrets,
   SessionDiscoveryRegistry,
 } from "../src/index.js";
@@ -30,7 +33,12 @@ describe("@cyfsh/discovery — 5-Engine Isolated Native Session Discovery Suite"
 
   afterEach(async () => {
     if (sandboxDir) {
-      await fsp.rm(sandboxDir, { recursive: true, force: true });
+      await fsp.rm(sandboxDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 3,
+        retryDelay: 50,
+      });
     }
   });
 
@@ -528,6 +536,370 @@ describe("@cyfsh/discovery — 5-Engine Isolated Native Session Discovery Suite"
 
     const dbDetail = await registry.getSessionDetail("dsh:dsh-db-03");
     expect(dbDetail?.workspaceName).toBe("cordis-host");
+  });
+
+  it("discovers real DeepSeek Harness v4 multi-frame .jsonl.zstd sessions, deduplicates generations, filters subagents & synthetic injections, and reads event-sourced SQLite", async () => {
+    const dshRoot = isolatedRoots.dsh!;
+    // Non-session Cordis profile files inside ~/.dsh/profiles/web must never be misparsed as sessions
+    const webProfileDir = path.join(dshRoot, "profiles", "web");
+    await fsp.mkdir(webProfileDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(webProfileDir, "package.json"),
+      JSON.stringify({ name: "dsh-profile-web", private: true }),
+      "utf8",
+    );
+
+    // 1. Canonical per-session directory with BOTH legacy v1 and migrated v4 concatenated Zstd frames + torn tail
+    const projSlug = "--Users-dev-repos-dsh-gateway--";
+    const encodedSid = "session~003Aalpha-v4"; // `session:alpha-v4` escaped via encodeSegment
+    const sessionDir = path.join(dshRoot, "sessions", projSlug, encodedSid);
+    await fsp.mkdir(sessionDir, { recursive: true });
+
+    // Stale v1 generation in the same directory (must be superseded by v4)
+    const staleV1Frame = zstdCompressSync(
+      Buffer.from(
+        [
+          JSON.stringify({
+            type: "session",
+            version: 1,
+            id: "session:alpha-v4",
+            createdAt: 1764000000000,
+            cwd: "/Users/dev/repos/dsh-gateway",
+            delegationDepth: 0,
+          }),
+          JSON.stringify({
+            type: "user/message",
+            seq: 0,
+            time: 1764000001000,
+            surfaceOp: "append",
+            data: {
+              id: "u-stale",
+              role: "user",
+              source: { kind: "user" },
+              content: [{ type: "text", text: "STALE_V1_SHOULD_NOT_BE_PICKED" }],
+            },
+          }),
+        ].join("\n") + "\n",
+        "utf8",
+      ),
+    );
+    await fsp.writeFile(path.join(sessionDir, "session.v1.jsonl.zstd"), staleV1Frame);
+
+    // Authoritative v4 log written as 4 concatenated Zstandard frames + incomplete torn trailing frame
+    const frame0Header = zstdCompressSync(
+      Buffer.from(
+        JSON.stringify({
+          type: "session",
+          version: 4,
+          id: "session:alpha-v4",
+          createdAt: 1764000000000,
+          cwd: "/Users/dev/repos/dsh-gateway",
+          isSeeded: false,
+          delegationDepth: 0,
+          agentPreset: "standard",
+        }) + "\n",
+        "utf8",
+      ),
+    );
+    const frame1UserAndInjected = zstdCompressSync(
+      Buffer.from(
+        [
+          JSON.stringify({ type: "turn/start", seq: 0, time: 1764000001000, data: { turn: 1 } }),
+          // Synthetic AGENTS.md runtime injection (`source.kind: "agent-instructions"`) MUST be excluded
+          JSON.stringify({
+            type: "user/message",
+            seq: 1,
+            time: 1764000001100,
+            surfaceOp: "append",
+            data: {
+              id: "u-synth-agents",
+              role: "user",
+              source: { kind: "agent-instructions", form: "instructions" },
+              content: [{ type: "text", text: "INTERNAL_AGENTS_MD_DUMP_DO_NOT_SHOW" }],
+            },
+          }),
+          // Real human prompt (`source.kind: "user"`)
+          JSON.stringify({
+            type: "user/message",
+            seq: 2,
+            time: 1764000002000,
+            surfaceOp: "append",
+            data: {
+              id: "u-human-1",
+              role: "user",
+              source: { kind: "user" },
+              content: [{ type: "text", text: "排查 Typert WebSocket 断线重连后订阅丢失的原因" }],
+            },
+          }),
+        ].join("\n") + "\n",
+        "utf8",
+      ),
+    );
+    const frame2AssistantAndTools = zstdCompressSync(
+      Buffer.from(
+        [
+          JSON.stringify({
+            type: "assistant/message",
+            seq: 3,
+            time: 1764000005000,
+            surfaceOp: "append",
+            data: {
+              turn: 1,
+              step: 1,
+              message: {
+                id: "a-msg-1",
+                role: "assistant",
+                source: { kind: "model", provider: "deepseek-official", model: "deepseek-v4-pro" },
+                content: [
+                  {
+                    type: "reasoning",
+                    text: "先检查 remote.mux 关闭时 v2 peer cookie 是否被一并吊销。",
+                  },
+                  {
+                    type: "tool-call",
+                    id: "call_mux_01",
+                    name: "read_file",
+                    arguments: JSON.stringify({ path: "packages/api/gateway/src/mux.ts" }),
+                  },
+                  {
+                    type: "text",
+                    text: "定位到根因：`/api/remote.mux` 断开时会同步吊销 Peer Cookie，重连前需用 `launch_token` 重新握手 `/connect`。",
+                  },
+                ],
+              },
+              stream: [],
+            },
+          }),
+          // Companion `tool/call` log event with same `callId` — must be deduplicated!
+          JSON.stringify({
+            type: "tool/call",
+            seq: 4,
+            time: 1764000005100,
+            data: {
+              turn: 1,
+              step: 1,
+              callId: "call_mux_01",
+              name: "read_file",
+              arguments: JSON.stringify({ path: "packages/api/gateway/src/mux.ts" }),
+            },
+          }),
+          JSON.stringify({
+            type: "tool/result",
+            seq: 5,
+            time: 1764000005500,
+            surfaceOp: "append",
+            data: {
+              turn: 1,
+              step: 1,
+              message: {
+                id: "tr-1",
+                role: "tool",
+                toolCallId: "call_mux_01",
+                source: { kind: "tool", callId: "call_mux_01" },
+                content: [{ type: "text", text: "revokePeerCookie();" }],
+              },
+            },
+          }),
+        ].join("\n") + "\n",
+        "utf8",
+      ),
+    );
+    const frame3Title = zstdCompressSync(
+      Buffer.from(
+        JSON.stringify({
+          type: "session/title",
+          seq: 6,
+          time: 1764000008000,
+          data: {
+            title: "修复 Typert Mux 重连鉴权与订阅恢复",
+            messageSeqs: [2],
+            source: { kind: "provider", provider: "first-prompt-llm" },
+          },
+        }) + "\n",
+        "utf8",
+      ),
+    );
+    // Append a 5-byte truncated Zstd frame header at EOF to simulate an interrupted live flush
+    const tornTrailingBytes = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x20]);
+    await fsp.writeFile(
+      path.join(sessionDir, "session.v4.jsonl.zstd"),
+      Buffer.concat([
+        frame0Header,
+        frame1UserAndInjected,
+        frame2AssistantAndTools,
+        frame3Title,
+        tornTrailingBytes,
+      ]),
+    );
+
+    // 2. Subagent child session (`origin: "subagent"`, `delegationDepth: 1`) MUST be hidden from listSessions
+    const subagentDir = path.join(dshRoot, "sessions", projSlug, "session-subagent-child-01");
+    await fsp.mkdir(subagentDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(subagentDir, "session.v4.jsonl"),
+      [
+        JSON.stringify({
+          type: "session",
+          version: 4,
+          id: "session-subagent-child-01",
+          createdAt: 1764000003000,
+          cwd: "/Users/dev/repos/dsh-gateway",
+          parentSession: "session:alpha-v4",
+          isSeeded: false,
+          origin: "subagent",
+          delegationDepth: 1,
+        }),
+        JSON.stringify({
+          type: "user/message",
+          seq: 0,
+          time: 1764000003100,
+          surfaceOp: "append",
+          data: {
+            id: "sub-u1",
+            role: "user",
+            source: { kind: "user" },
+            content: [{ type: "text", text: "Subagent internal task" }],
+          },
+        }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    // 3. User-forked top-level session (`isSeeded: true`, `parentSession` set, `delegationDepth: 0`) + projcache title
+    const forkedDir = path.join(dshRoot, "sessions", projSlug, "session-user-fork-02");
+    await fsp.mkdir(forkedDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(forkedDir, "session.v4.jsonl"),
+      [
+        JSON.stringify({
+          type: "session",
+          version: 4,
+          id: "session-user-fork-02",
+          createdAt: 1764000010000,
+          cwd: "/Users/dev/repos/dsh-gateway",
+          parentSession: "session:alpha-v4",
+          isSeeded: true,
+          delegationDepth: 0,
+        }),
+        JSON.stringify({
+          type: "user/message",
+          seq: 0,
+          time: 1764000011000,
+          surfaceOp: "append",
+          data: {
+            id: "fk-u1",
+            role: "user",
+            source: { kind: "user" },
+            content: [{ type: "text", text: "验证压测下重连风暴的指数退避参数" }],
+          },
+        }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    const projCacheSessionsDir = path.join(
+      dshRoot,
+      "storages",
+      "session_projcache",
+      "sessions",
+    );
+    await fsp.mkdir(projCacheSessionsDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(projCacheSessionsDir, "session-user-fork-02.json"),
+      JSON.stringify({
+        record: {
+          identity: { cwd: "/Users/dev/repos/dsh-gateway", createdAt: 1764000010000 },
+          rows: {
+            title: { val: "重连风暴指数退避分支验证" },
+            timeContext: { val: { lastMessageTime: 1764000015000 } },
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    // 4. Event-sourced SQLite (`sessions` + `events` with `type`, `seq`, `time`, `data`)
+    const sqliteSessionsDb = new DatabaseSync(path.join(dshRoot, "sessions.db"));
+    sqliteSessionsDb.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        version INTEGER NOT NULL,
+        createdAt INTEGER NOT NULL,
+        cwd TEXT,
+        delegationDepth INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE events (
+        session_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        time INTEGER NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (session_id, seq)
+      );
+    `);
+    sqliteSessionsDb
+      .prepare("INSERT INTO sessions (id, version, createdAt, cwd, delegationDepth) VALUES (?, ?, ?, ?, ?)")
+      .run("session-sqlite-v4", 4, 1764000020000, "/Users/dev/repos/dsh-sqlite-app", 0);
+    sqliteSessionsDb
+      .prepare("INSERT INTO events (session_id, seq, type, time, data) VALUES (?, ?, ?, ?, ?)")
+      .run(
+        "session-sqlite-v4",
+        0,
+        "user/message",
+        1764000021000,
+        JSON.stringify({
+          id: "sq-u1",
+          role: "user",
+          source: { kind: "user" },
+          content: [{ type: "text", text: "检查 SQLite WAL 检查点策略" }],
+        }),
+      );
+    sqliteSessionsDb
+      .prepare("INSERT INTO events (session_id, seq, type, time, data) VALUES (?, ?, ?, ?, ?)")
+      .run(
+        "session-sqlite-v4",
+        1,
+        "session/title",
+        1764000022000,
+        JSON.stringify({
+          title: "SQLite WAL 检查点调优",
+          messageSeqs: [0],
+          source: { kind: "fallback" },
+        }),
+      );
+    sqliteSessionsDb.close();
+
+    const registry = createDiscoveryRegistry({
+      roots: isolatedRoots,
+      includeSamples: false,
+    });
+    const list = await registry.listSessions({ engine: "dsh" });
+    expect(list.map((s) => s.rawSessionId)).toEqual([
+      "session-sqlite-v4",
+      "session-user-fork-02",
+      "session:alpha-v4",
+    ]);
+
+    const alphaDetail = await registry.getSessionDetail("dsh:session:alpha-v4");
+    expect(alphaDetail).not.toBeNull();
+    expect(alphaDetail?.title).toBe("修复 Typert Mux 重连鉴权与订阅恢复");
+    expect(alphaDetail?.workspacePath).toBe("/Users/dev/repos/dsh-gateway");
+    expect(alphaDetail?.workspaceName).toBe("dsh-gateway");
+    expect(alphaDetail?.model).toBe("deepseek-v4-pro");
+    expect(alphaDetail?.messages).toHaveLength(2);
+    expect(JSON.stringify(alphaDetail?.messages)).not.toContain("INTERNAL_AGENTS_MD_DUMP_DO_NOT_SHOW");
+    expect(JSON.stringify(alphaDetail?.messages)).not.toContain("STALE_V1_SHOULD_NOT_BE_PICKED");
+    expect(alphaDetail?.messages[1]?.thinkingSummary).toContain("remote.mux");
+    expect(alphaDetail?.messages[1]?.toolCalls).toHaveLength(1);
+    expect(alphaDetail?.messages[1]?.toolCalls?.[0]?.name).toBe("read_file");
+    expect(alphaDetail?.messages[1]?.toolCalls?.[0]?.summary).toContain("mux.ts");
+
+    const forkSummary = list.find((s) => s.rawSessionId === "session-user-fork-02");
+    expect(forkSummary?.title).toBe("重连风暴指数退避分支验证");
+
+    const sqlDetail = await registry.getSessionDetail("session-sqlite-v4");
+    expect(sqlDetail?.title).toBe("SQLite WAL 检查点调优");
+    expect(sqlDetail?.workspaceName).toBe("dsh-sqlite-app");
+    expect(sqlDetail?.messages).toHaveLength(1);
   });
 
   it("discovers CodeBuddy Code sessions under projects/<mangled-cwd>/<session>.jsonl with both explicit cwd and mangled-cwd fallback", async () => {
@@ -1065,5 +1437,263 @@ describe("@cyfsh/discovery — 5-Engine Isolated Native Session Discovery Suite"
     const elapsedMs = performance.now() - t0;
     expect(redactedDump).toContain("[REDACTED_SECRET]");
     expect(elapsedMs).toBeLessThan(25);
+  });
+
+  it("discovers sessions & CLI binaries across WSL distributions, Linux XDG, macOS Application Support, and nvm/fnm/pnpm/Homebrew", async () => {
+    const fakeHostHome = path.join(sandboxDir, "host-home");
+    const fakeWslRoot = path.join(sandboxDir, "wsl-ubuntu");
+    const fakeWslUserHome = path.join(fakeWslRoot, "home", "alice");
+
+    // 1. Create a hyphenated Linux repo inside WSL so `decodeEncodedCwd` can verify disk-aware resolution
+    const wslLinuxRepo = path.join(fakeWslUserHome, "work", "do-yourself");
+    await fsp.mkdir(wslLinuxRepo, { recursive: true });
+
+    // 2. Host XDG Claude (`~/.config/claude/projects`) + macOS OpenCode (`~/Library/Application Support/opencode/opencode.db`)
+    const hostXdgClaudeDir = path.join(
+      fakeHostHome,
+      ".config",
+      "claude",
+      "projects",
+      "-Users-mac-checkout",
+    );
+    await fsp.mkdir(hostXdgClaudeDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(hostXdgClaudeDir, "xdg-claude-01.jsonl"),
+      JSON.stringify({
+        type: "user",
+        sessionId: "xdg-claude-01",
+        cwd: "/Users/mac/checkout",
+        timestamp: "2026-12-01T10:00:00.000Z",
+        message: { role: "user", content: "验证 macOS/Linux XDG Claude 会话发现" },
+      }) + "\n",
+      "utf8",
+    );
+
+    const macAppSupportOpenCode = path.join(
+      fakeHostHome,
+      "Library",
+      "Application Support",
+      "opencode",
+    );
+    await fsp.mkdir(macAppSupportOpenCode, { recursive: true });
+    const macOcDbPath = path.join(macAppSupportOpenCode, "opencode.db");
+    const macDb = new DatabaseSync(macOcDbPath);
+    macDb.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, time_created INTEGER);
+    `);
+    macDb
+      .prepare("INSERT INTO session VALUES (?, ?, ?, ?, ?)")
+      .run("ses_macos_app_support", "macOS Application Support OpenCode 会话", "/Users/mac/api", 1764580000000, 1764580100000);
+    macDb
+      .prepare("INSERT INTO message VALUES (?, ?, ?, ?, ?)")
+      .run("m_mac_1", "ses_macos_app_support", "user", "检查 macOS Library/Application Support 存储扫描", 1764580000000);
+    macDb.close();
+
+    // 3. WSL sessions across DSH (.jsonl.zstd), Claude (-home-alice-work-do-yourself), Codex (/mnt/c/...), and OpenCode SQLite
+    const wslDshSessDir = path.join(
+      fakeWslUserHome,
+      ".dsh",
+      "sessions",
+      "--home-alice-work-do~002dyourself--",
+      "session~003awsl-dsh-01",
+    );
+    await fsp.mkdir(wslDshSessDir, { recursive: true });
+    const dshFrame0 = zstdCompressSync(
+      Buffer.from(
+        JSON.stringify({
+          v: 1,
+          type: "session",
+          id: "session:wsl-dsh-01",
+          cwd: "/home/alice/work/do-yourself",
+          createdAt: 1764581000000,
+        }) + "\n",
+        "utf8",
+      ),
+    );
+    const dshFrame1 = zstdCompressSync(
+      Buffer.from(
+        [
+          JSON.stringify({
+            v: 1,
+            seq: 1,
+            time: 1764581005000,
+            type: "user/message",
+            data: { id: "u1", role: "user", content: "排查 WSL 内 DSH 会话抓取与路径映射" },
+          }),
+          JSON.stringify({
+            v: 1,
+            seq: 2,
+            time: 1764581010000,
+            type: "assistant/message",
+            data: {
+              message: {
+                id: "a1",
+                role: "assistant",
+                content: [{ type: "text", text: "WSL DSH 会话已正常解压并还原。" }],
+              },
+            },
+          }),
+        ].join("\n") + "\n",
+        "utf8",
+      ),
+    );
+    await fsp.writeFile(
+      path.join(wslDshSessDir, "session.v1.jsonl.zstd"),
+      Buffer.concat([dshFrame0, dshFrame1]),
+    );
+
+    const wslClaudeProj = path.join(
+      fakeWslUserHome,
+      ".claude",
+      "projects",
+      "-home-alice-work-do-yourself",
+    );
+    await fsp.mkdir(wslClaudeProj, { recursive: true });
+    await fsp.writeFile(
+      path.join(wslClaudeProj, "wsl-claude-01.jsonl"),
+      JSON.stringify({
+        type: "user",
+        sessionId: "wsl-claude-01",
+        timestamp: "2026-12-01T11:00:00.000Z",
+        message: { role: "user", content: "WSL Claude 无显式 cwd 时的连字符目录反解" },
+      }) + "\n",
+      "utf8",
+    );
+
+    const wslCodexDir = path.join(fakeWslUserHome, ".codex", "sessions", "2026", "12", "01");
+    await fsp.mkdir(wslCodexDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(wslCodexDir, "rollout-wsl-codex.jsonl"),
+      [
+        JSON.stringify({
+          timestamp: "2026-12-01T12:00:00.000Z",
+          type: "session_meta",
+          payload: { id: "wsl-codex-mnt", cwd: "/mnt/c/Codes/ai/do-yourself", model: "gpt-5-codex" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-01T12:00:02.000Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "WSL /mnt/c 挂载盘路径归一化验证" }],
+          },
+        }),
+      ].join("\n"),
+      "utf8",
+    );
+
+    const wslOcDir = path.join(fakeWslUserHome, ".local", "share", "opencode");
+    await fsp.mkdir(wslOcDir, { recursive: true });
+    const wslOcDb = new DatabaseSync(path.join(wslOcDir, "opencode.db"));
+    wslOcDb.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, time_created INTEGER);
+    `);
+    wslOcDb
+      .prepare("INSERT INTO session VALUES (?, ?, ?, ?, ?)")
+      .run("ses_wsl_opencode", "WSL OpenCode 与宿主机双库并存", "/home/alice/work/do-yourself", 1764582000000, 1764582100000);
+    wslOcDb
+      .prepare("INSERT INTO message VALUES (?, ?, ?, ?, ?)")
+      .run("m_wsl_1", "ses_wsl_opencode", "user", "同时扫描宿主机与 WSL 的 opencode.db", 1764582000000);
+    wslOcDb.close();
+
+    // 4. Populate WSL nvm + fnm + .opencode/bin binaries to verify semver ordering & WSL CLI probe
+    const wslNvmOld = path.join(fakeWslUserHome, ".nvm", "versions", "node", "v22.2.0", "bin");
+    const wslNvmNew = path.join(fakeWslUserHome, ".nvm", "versions", "node", "v22.14.0", "bin");
+    const macFnmDir = path.join(
+      fakeHostHome,
+      "Library",
+      "Application Support",
+      "fnm",
+      "node-versions",
+      "v23.1.0",
+      "installation",
+      "bin",
+    );
+    await fsp.mkdir(wslNvmOld, { recursive: true });
+    await fsp.mkdir(wslNvmNew, { recursive: true });
+    await fsp.mkdir(macFnmDir, { recursive: true });
+    await fsp.writeFile(path.join(wslNvmOld, "dsh"), "#!/usr/bin/env node\n", "utf8");
+    await fsp.writeFile(path.join(wslNvmNew, "dsh"), "#!/usr/bin/env node\n", "utf8");
+
+    const posixCandidates = buildPosixCandidateBinDirsForHome(fakeHostHome, "dsh");
+    expect(posixCandidates).toContain(macFnmDir);
+    expect(posixCandidates).toContain("/opt/homebrew/bin");
+    expect(posixCandidates).toContain(path.join(fakeHostHome, "Library", "pnpm"));
+
+    const prevHome = process.env.CYF_HOME_OVERRIDE;
+    const prevWslRoots = process.env.CYF_WSL_ROOTS;
+    const prevClaudeDir = process.env.CLAUDE_CONFIG_DIR;
+    const prevCodexHome = process.env.CODEX_HOME;
+    const prevDshHome = process.env.DSH_HOME;
+    const prevXdgData = process.env.XDG_DATA_HOME;
+
+    process.env.CYF_HOME_OVERRIDE = fakeHostHome;
+    process.env.CYF_WSL_ROOTS = `Ubuntu-24.04=${fakeWslRoot}`;
+    delete process.env.CLAUDE_CONFIG_DIR;
+    delete process.env.CODEX_HOME;
+    delete process.env.DSH_HOME;
+    delete process.env.XDG_DATA_HOME;
+
+    try {
+      // Semver-numeric sort must pick v22.14.0 ahead of v22.2.0!
+      const wslDshBin = detectWslCliBinary("dsh", "Ubuntu-24.04");
+      expect(wslDshBin).not.toBeNull();
+      expect(wslDshBin?.distro).toBe("Ubuntu-24.04");
+      expect(wslDshBin?.posixPath).toBe("/home/alice/.nvm/versions/node/v22.14.0/bin/dsh");
+      expect(wslDshBin?.formatted).toBe(
+        "wsl:Ubuntu-24.04:/home/alice/.nvm/versions/node/v22.14.0/bin/dsh",
+      );
+
+      // Pure UNC path normalization check
+      expect(
+        normalizeSessionWorkspacePath(
+          "/home/alice/repo",
+          "\\\\wsl.localhost\\Ubuntu-24.04\\home\\alice\\.dsh\\sessions\\s1\\session.jsonl.zstd",
+        ),
+      ).toBe(path.join("\\\\wsl.localhost\\Ubuntu-24.04", "home", "alice", "repo"));
+
+      const multiRegistry = createDiscoveryRegistry({
+        includeSamples: false,
+        cacheFilePath: false,
+      });
+      const overview = await multiRegistry.scanOverview({ refresh: true });
+
+      const dshSess = overview.sessions.find((s) => s.rawSessionId === "session:wsl-dsh-01");
+      expect(dshSess).toBeDefined();
+      expect(dshSess?.workspacePath).toBe(wslLinuxRepo);
+      expect(dshSess?.workspaceName).toBe("do-yourself");
+
+      const claudeWsl = overview.sessions.find((s) => s.rawSessionId === "wsl-claude-01");
+      expect(claudeWsl).toBeDefined();
+      // Must preserve hyphenated `do-yourself` rather than splitting into `do/yourself`!
+      expect(claudeWsl?.workspacePath).toBe(wslLinuxRepo);
+      expect(claudeWsl?.workspaceName).toBe("do-yourself");
+
+      const claudeXdg = overview.sessions.find((s) => s.rawSessionId === "xdg-claude-01");
+      expect(claudeXdg).toBeDefined();
+
+      const codexWsl = overview.sessions.find((s) => s.rawSessionId === "wsl-codex-mnt");
+      expect(codexWsl).toBeDefined();
+      expect(codexWsl?.workspacePath).toBe("C:/Codes/ai/do-yourself");
+
+      // Both host macOS Application Support DB AND WSL `.local/share/opencode/opencode.db` must be merged!
+      const ocMac = overview.sessions.find((s) => s.rawSessionId === "ses_macos_app_support");
+      const ocWsl = overview.sessions.find((s) => s.rawSessionId === "ses_wsl_opencode");
+      expect(ocMac).toBeDefined();
+      expect(ocWsl).toBeDefined();
+      expect(ocWsl?.workspacePath).toBe(wslLinuxRepo);
+    } finally {
+      if (prevHome === undefined) delete process.env.CYF_HOME_OVERRIDE;
+      else process.env.CYF_HOME_OVERRIDE = prevHome;
+      if (prevWslRoots === undefined) delete process.env.CYF_WSL_ROOTS;
+      else process.env.CYF_WSL_ROOTS = prevWslRoots;
+      if (prevClaudeDir !== undefined) process.env.CLAUDE_CONFIG_DIR = prevClaudeDir;
+      if (prevCodexHome !== undefined) process.env.CODEX_HOME = prevCodexHome;
+      if (prevDshHome !== undefined) process.env.DSH_HOME = prevDshHome;
+      if (prevXdgData !== undefined) process.env.XDG_DATA_HOME = prevXdgData;
+    }
   });
 });
