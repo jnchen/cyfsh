@@ -55,6 +55,7 @@ export interface MintCYFPanelProps {
   onClose: () => void;
   initialAudience?: ShareAudience;
   defaultShareOrigin?: string;
+  cloudflaredAvailable?: boolean;
   onShareOriginChange?: (origin: string) => void;
   session: DiscoveredSessionDetail | null;
   contextMode: ContextMode;
@@ -77,6 +78,7 @@ export function MintCYFPanel({
   onClose,
   initialAudience = "TEAMMATE",
   defaultShareOrigin = "",
+  cloudflaredAvailable = false,
   onShareOriginChange,
   session,
   contextMode,
@@ -106,6 +108,7 @@ export function MintCYFPanel({
   const [maxTurns, setMaxTurns] = useState(20);
   const [ttlMinutes, setTtlMinutes] = useState(120);
   const [passcode, setPasscode] = useState("");
+  const [startCloudflareTunnel, setStartCloudflareTunnel] = useState(false);
   const [publicOrigin, setPublicOrigin] = useState<string>(() => loadSavedPublicOrigin());
   const [networkInfo, setNetworkInfo] = useState<OwnerNetworkInfo>({ lanUrls: [] });
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -217,6 +220,7 @@ export function MintCYFPanel({
       maxTurns: Math.min(500, Math.max(1, Number(maxTurns) || (isSelfRemote ? 100 : 20))),
       ttlMinutes: Math.min(10080, Math.max(5, Number(ttlMinutes) || (isSelfRemote ? 720 : 120))),
       ownerApprovalOnGreyZone: !isSelfRemote,
+      startCloudflareTunnel,
     };
 
     const ok = await onMintShare(req);
@@ -553,6 +557,13 @@ export function MintCYFPanel({
                       className="h-9.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/15 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
                     />
                   </div>
+
+                  {cloudflaredAvailable && (
+                    <label className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
+                      <input type="checkbox" checked={startCloudflareTunnel} onChange={(e) => setStartCloudflareTunnel(e.target.checked)} className="mt-0.5 accent-blue-600" />
+                      <span>{locale === "zh-CN" ? "同时启动 Cloudflare 临时隧道" : "Start a temporary Cloudflare Tunnel"}</span>
+                    </label>
+                  )}
 
                   <div className="space-y-1.5">
                     <label

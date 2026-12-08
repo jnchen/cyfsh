@@ -1,6 +1,6 @@
 {
   "name": "@cyfsh/protocol",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "Shared Zod schemas, engine descriptors, and zero-trust collaboration DTO contracts for CYF (Chat Yourself · cyf.sh).",
   "homepage": "https://cyf.sh",
   "repository": {

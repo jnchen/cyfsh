@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -49,7 +49,7 @@ import {
 } from "./crypto-auth.js";
 import { buildHandoffBundle } from "./handoff-builder.js";
 
-export const GATEWAY_VERSION = "0.3.7";
+export const GATEWAY_VERSION = "0.3.8";
 
 export interface DaemonControlConfig {
   token: string;
@@ -69,6 +69,7 @@ export interface CYFGatewayOptions {
   bindHostname?: string;
   boundPort?: number;
   daemonControl?: DaemonControlConfig;
+  cloudflaredPath?: string;
 }
 
 export interface CYFGatewayInstance {
@@ -399,12 +400,41 @@ export function createCYFGateway(
   const adapters =
     options.adapters ?? createRuntimeAdapterRegistry(options.adapterOptions);
   const signingKey = options.signingKey ?? generateGatewaySigningKey();
+  const configuredCloudflaredPath =
+    options.cloudflaredPath?.trim() || process.env["CYF_CLOUDFLARED_PATH"]?.trim();
+  let cloudflaredPath = "cloudflared";
+  if (configuredCloudflaredPath) {
+    cloudflaredPath = path.resolve(configuredCloudflaredPath);
+    try {
+      if (fs.statSync(cloudflaredPath).isDirectory()) {
+        cloudflaredPath = path.join(
+          cloudflaredPath,
+          process.platform === "win32" ? "cloudflared.exe" : "cloudflared",
+        );
+      }
+    } catch {
+      // An invalid configured path will be reported as unavailable by the probe.
+    }
+  }
 
   const sseSubscribers = new Map<
     string,
     Set<(snapshot: WatchtowerSnapshot) => void>
   >();
   const liveActivities = new Map<string, LiveAgentActivity>();
+  const cloudflareTunnels = new Map<string, { child: ReturnType<typeof spawn>; url: string | null; timer: ReturnType<typeof setTimeout> }>();
+
+  function stopCloudflareTunnel(shareId: string): void {
+    const tunnel = cloudflareTunnels.get(shareId);
+    if (!tunnel) return;
+    cloudflareTunnels.delete(shareId);
+    clearTimeout(tunnel.timer);
+    try { tunnel.child.kill(); } catch { /* already exited */ }
+  }
+
+  function stopTunnelForClosedShare(record: ShareRecord): void {
+    if (isClosedStatus(record.status) || isExpired(record.expiresAt)) stopCloudflareTunnel(record.shareId);
+  }
 
   function isClosedStatus(status: ShareStatus): boolean {
     return status === "REVOKED" || status === "MERGED" || status === "ARCHIVED";
@@ -412,8 +442,10 @@ export function createCYFGateway(
 
   function reconcileExpiredShareRecord(record: ShareRecord): boolean {
     if (isClosedStatus(record.status) || !isExpired(record.expiresAt)) {
+      if (isClosedStatus(record.status)) stopCloudflareTunnel(record.shareId);
       return false;
     }
+    stopCloudflareTunnel(record.shareId);
     const nowIso = new Date().toISOString();
     ledger.expireAllPendingApprovals(record.shareId, nowIso);
     ledger.updateShareStatus(record.shareId, "REVOKED", { revokedAt: nowIso });
@@ -626,6 +658,13 @@ export function createCYFGateway(
     const bindHostname = options.bindHostname ?? "127.0.0.1";
     const port = options.boundPort ?? 4780;
     const lanUrls = listLocalLanUrls(port);
+    let cloudflaredAvailable = false;
+    try {
+      const probe = spawnSync(cloudflaredPath, ["--version"], { encoding: "utf8", stdio: "ignore", windowsHide: true, timeout: 1500 });
+      cloudflaredAvailable = probe.status === 0;
+    } catch {
+      cloudflaredAvailable = false;
+    }
     const preferredOrigin = publicBaseUrl || lanUrls[0] || undefined;
     return c.json({
       publicBaseUrl: publicBaseUrl || undefined,
@@ -633,6 +672,7 @@ export function createCYFGateway(
       bindHostname,
       port,
       lanUrls,
+      cloudflaredAvailable,
     });
   });
 
@@ -824,12 +864,47 @@ export function createCYFGateway(
       return c.json({ error: "Share not found" }, 404);
     }
     await adapters.cancelShareAcrossEngines(shareId);
+    stopCloudflareTunnel(shareId);
     sseSubscribers.delete(shareId);
     liveActivities.delete(shareId);
     ledger.deleteShare(shareId);
     reconcileAllExpiredShares();
     const shares = ledger.listShares();
     return c.json({ ok: true, deletedShareId: shareId, shares });
+  });
+
+  app.post("/api/owner/shares/:shareId/tunnel", async (c) => {
+    const shareId = c.req.param("shareId");
+    const stored = ledger.getShareInternal(shareId);
+    if (!stored) return c.json({ error: "Share not found" }, 404);
+    if (isClosedStatus(stored.record.status) || isExpired(stored.record.expiresAt)) {
+      stopCloudflareTunnel(shareId);
+      return c.json({ error: "Share is not active" }, 409);
+    }
+    const existing = cloudflareTunnels.get(shareId);
+    if (existing) return c.json({ running: true, url: existing.url });
+    if (!options.boundPort) return c.json({ error: "Tunnel is unavailable in this server mode" }, 503);
+    const child = spawn(cloudflaredPath, ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${options.boundPort}`], {
+      stdio: ["ignore", "ignore", "pipe"], windowsHide: true,
+    });
+    const tunnel = {
+      child,
+      url: null as string | null,
+      timer: setTimeout(() => stopCloudflareTunnel(shareId), Math.max(0, Date.parse(stored.record.expiresAt) - Date.now())),
+    };
+    cloudflareTunnels.set(shareId, tunnel);
+    child.stderr?.on("data", (chunk: Buffer) => {
+      const match = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i.exec(chunk.toString("utf8"));
+      if (match) tunnel.url = match[0];
+    });
+    child.once("error", () => { if (cloudflareTunnels.get(shareId) === tunnel) cloudflareTunnels.delete(shareId); });
+    child.once("exit", () => { if (cloudflareTunnels.get(shareId) === tunnel) cloudflareTunnels.delete(shareId); });
+    return c.json({ running: true, url: tunnel.url });
+  });
+
+  app.delete("/api/owner/shares/:shareId/tunnel", (c) => {
+    stopCloudflareTunnel(c.req.param("shareId"));
+    return c.json({ running: false });
   });
 
   app.post("/api/owner/shares", async (c) => {
@@ -1247,6 +1322,7 @@ export function createCYFGateway(
     const updatedShare = ledger.updateShareStatus(shareId, "REVOKED", {
       revokedAt,
     });
+    stopCloudflareTunnel(shareId);
     if (!updatedShare) {
       return c.json({ error: "Failed to revoke share" }, 500);
     }
@@ -1319,6 +1395,7 @@ export function createCYFGateway(
 
     const nowIso = new Date().toISOString();
     await adapters.cancelShareAcrossEngines(shareId);
+    stopCloudflareTunnel(shareId);
     ledger.expireAllPendingApprovals(shareId, nowIso);
 
     const updatedShare = ledger.updateShareStatus(shareId, targetStatus, {
@@ -1906,6 +1983,7 @@ export function createCYFGateway(
     ledger,
     adapters,
     close: async () => {
+      for (const shareId of cloudflareTunnels.keys()) stopCloudflareTunnel(shareId);
       sseSubscribers.clear();
       if (ownsLedger) {
         ledger.close();

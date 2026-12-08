@@ -29,6 +29,9 @@ export interface OwnerTopbarProps {
   onOpenShareModal: () => void;
   onOpenSelfRemoteModal: () => void;
   onOpenWatchtower: () => void;
+  cloudflareTunnelUrl: string | null;
+  cloudflaredAvailable: boolean;
+  onToggleCloudflareTunnel: () => void;
 }
 
 export function OwnerTopbar({
@@ -45,8 +48,11 @@ export function OwnerTopbar({
   onOpenShareModal,
   onOpenSelfRemoteModal,
   onOpenWatchtower,
+  cloudflareTunnelUrl,
+  cloudflaredAvailable,
+  onToggleCloudflareTunnel,
 }: OwnerTopbarProps) {
-  const { m } = useI18n();
+  const { locale, m } = useI18n();
 
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-200/70 bg-white/90 px-3.5 backdrop-blur-md sm:px-5 dark:border-zinc-800/80 dark:bg-zinc-950/90">
@@ -136,6 +142,12 @@ export function OwnerTopbar({
                 {pendingApprovalCount}
               </span>
             )}
+          </button>
+        )}
+
+        {cloudflaredAvailable && activeShareCount > 0 && (
+          <button type="button" onClick={onToggleCloudflareTunnel} className="inline-flex h-8 items-center gap-1.5 rounded-full border border-orange-200 bg-orange-50 px-2.5 text-xs font-medium text-orange-700 hover:bg-orange-100 dark:border-orange-500/40 dark:bg-orange-950/40 dark:text-orange-300">
+            <span>{cloudflareTunnelUrl ? (locale === "zh-CN" ? "CF 隧道已开" : "CF Tunnel on") : (locale === "zh-CN" ? "启动 CF 隧道" : "Start CF tunnel")}</span>
           </button>
         )}
 

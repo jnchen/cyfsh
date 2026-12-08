@@ -23,6 +23,8 @@ import {
   postOwnerWhisper,
   revokeOwnerShare,
   streamDiscoveryOverview,
+  startOwnerCloudflareTunnel,
+  stopOwnerCloudflareTunnel,
   subscribeWatchtowerStream,
 } from "../lib/api";
 import {
@@ -97,7 +99,9 @@ export function OwnerStudioView() {
   const [preferredShareOrigin, setPreferredShareOrigin] = useState<string>(() =>
     loadSavedPublicOrigin(),
   );
+  const [cloudflaredAvailable, setCloudflaredAvailable] = useState(false);
   const [minting, setMinting] = useState(false);
+  const [cloudflareTunnelUrl, setCloudflareTunnelUrl] = useState<string | null>(null);
   const [mintError, setMintError] = useState<string | null>(null);
 
   const [splitPreviewOpen, setSplitPreviewOpen] = useState<boolean>(
@@ -172,6 +176,7 @@ export function OwnerStudioView() {
   useEffect(() => {
     void loadDiscoveryAndShares(false);
     void fetchOwnerNetworkInfo().then((info) => {
+      setCloudflaredAvailable(info.cloudflaredAvailable === true);
       const saved = loadSavedPublicOrigin();
       const autoOrigin = saved || info.publicBaseUrl || info.preferredOrigin || "";
       if (autoOrigin) {
@@ -462,6 +467,19 @@ export function OwnerStudioView() {
         ...prev.filter((s) => s.shareId !== created.share.shareId),
       ]);
       setActiveShareId(created.share.shareId);
+      if (req.startCloudflareTunnel) {
+        try {
+          const tunnel = await startOwnerCloudflareTunnel(created.share.shareId);
+          setCloudflareTunnelUrl(tunnel.url);
+          if (tunnel.url) {
+            const origin = new URL(tunnel.url).origin;
+            setPreferredShareOrigin(origin);
+            setLatestMintedUrl(buildFullShareUrl(created.share.shareId, created.shareUrlPath, created.ephemeralSecret, origin));
+          }
+        } catch (err) {
+          setMintError(err instanceof Error ? err.message : "Cloudflare Tunnel failed");
+        }
+      }
       setPickingMode(false);
       const snap = await fetchWatchtowerSnapshot(created.share.shareId);
       setWatchtowerSnapshot(snap);
@@ -477,6 +495,8 @@ export function OwnerStudioView() {
   const handleRevoke = async () => {
     if (!activeShareId) return;
     const snap = await revokeOwnerShare(activeShareId);
+    await stopOwnerCloudflareTunnel(activeShareId).catch(() => undefined);
+    setCloudflareTunnelUrl(null);
     setWatchtowerSnapshot(snap);
     setShares((prev) => prev.map((s) => (s.shareId === snap.share.shareId ? snap.share : s)));
     if (currentSessionShareId === activeShareId) {
@@ -665,6 +685,19 @@ export function OwnerStudioView() {
               setShareModalOpen(true);
             }}
             onOpenWatchtower={() => setWatchtowerOpen(true)}
+            cloudflareTunnelUrl={cloudflareTunnelUrl}
+            cloudflaredAvailable={cloudflaredAvailable}
+            onToggleCloudflareTunnel={() => {
+              if (!activeShareId) return;
+              if (cloudflareTunnelUrl) {
+                void stopOwnerCloudflareTunnel(activeShareId).then(() => setCloudflareTunnelUrl(null));
+              } else {
+                void startOwnerCloudflareTunnel(activeShareId).then((tunnel) => {
+                  setCloudflareTunnelUrl(tunnel.url);
+                  if (tunnel.url) setPreferredShareOrigin(new URL(tunnel.url).origin);
+                }).catch((err) => setMintError(err instanceof Error ? err.message : "Cloudflare Tunnel failed"));
+              }
+            }}
           />
 
           <SessionTranscriptPane
@@ -700,6 +733,7 @@ export function OwnerStudioView() {
         onClose={() => setShareModalOpen(false)}
         initialAudience={shareModalAudience}
         defaultShareOrigin={preferredShareOrigin}
+        cloudflaredAvailable={cloudflaredAvailable}
         onShareOriginChange={setPreferredShareOrigin}
         session={sessionDetail}
         contextMode={contextMode}

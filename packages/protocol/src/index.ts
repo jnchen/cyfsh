@@ -79,7 +79,7 @@ export interface EngineHealthStatus {
  * Every engine adapter normalizes heterogeneous disk storage (Claude JSONL, Codex Rollout,
  * OpenCode SQLite, Dsh Cordis/Zstd, CodeBuddy JSONL) into this unified turn schema.
  */
-export const CYF_PROTOCOL_VERSION = "0.3.7";
+export const CYF_PROTOCOL_VERSION = "0.3.8";
 
 export interface DiscoveredToolCallSummary {
   name: string;
@@ -208,6 +208,7 @@ export const CreateShareRequestSchema = z.object({
   maxTurns: z.number().int().min(1).max(500).default(20),
   ttlMinutes: z.number().int().min(5).max(10080).default(120),
   ownerApprovalOnGreyZone: z.boolean().default(true),
+  startCloudflareTunnel: z.boolean().default(false),
 });
 export type CreateShareRequest = z.infer<typeof CreateShareRequestSchema>;
 

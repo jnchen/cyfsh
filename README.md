@@ -83,6 +83,47 @@ cyf start
 | `cyf start --public-url https://...` | 绑定内网穿透或公网域名（配合 `cloudflared tunnel --url http://127.0.0.1:4780` 跨网段分享） |
 | `cyf doctor` / `cyf ls` | 检查本机五大 Coding Agent 安装状态 / 在终端检索历史会话 |
 
+### 使用 Cloudflare 临时隧道分享给外网
+
+需要让不在同一局域网的同事访问时，可以通过 Cloudflare Quick Tunnel 临时公开 CYF。Quick Tunnel 会分配一个随机的 `trycloudflare.com` 地址，无需 Cloudflare 账号或自有域名；地址仅在隧道进程运行期间有效。
+
+1. 安装 Cloudflare 的 `cloudflared`：
+   - Windows：`winget install --id Cloudflare.cloudflared`
+   - macOS：`brew install cloudflared`
+   - Linux / 其他方式：参阅 [Cloudflare 下载说明](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/)
+2. 启动 CYF：`cyf start`，默认服务端口为 `4780`。
+3. 打开 CYF 分享弹窗，勾选“同时启动 Cloudflare 临时隧道”；也可以在创建分享后，从右上角中途启动隧道。检测到 `cloudflared` 可运行时才会显示这些入口。
+4. 复制生成的分享链接发给对方。结束分享时隧道会一并关闭；也可以从右上角手动停止。
+
+#### 自定义 cloudflared 安装路径
+
+如果 Windows 上手动下载了 `cloudflared.exe`，可以通过环境变量 `CYF_CLOUDFLARED_PATH` 指定完整文件路径或所在目录。无需修改系统 `PATH`。
+
+PowerShell（将路径替换为实际安装位置）：
+
+```powershell
+$env:CYF_CLOUDFLARED_PATH = 'D:\Tools\cloudflared.exe'
+cyf restart
+```
+
+也可以设置为 `D:\Tools`，CYF 会在该目录查找 `cloudflared.exe`。若希望永久保留配置，可在 Windows 的用户环境变量中添加 `CYF_CLOUDFLARED_PATH`，重新打开终端后重启 CYF。
+
+macOS / Linux 同样支持该变量：
+
+```bash
+CYF_CLOUDFLARED_PATH=/opt/cloudflared/cloudflared cyf restart
+```
+
+未设置时默认从 `PATH` 查找。指定路径不可用时，CYF 会隐藏临时隧道入口。
+
+也可以在终端手动启动 Quick Tunnel：
+
+```bash
+cloudflared tunnel --url http://127.0.0.1:4780
+```
+
+随后将终端输出的 `https://<随机名称>.trycloudflare.com` 作为分享弹窗中的公网地址。不要把 CYF 主控台根地址随意公开；只分享专属的 `/s/<shareId>#<secret>` 链接。Quick Tunnel 是临时隧道，不适合生产环境或稳定域名需求。
+
 ---
 
 ## 2. 六大核心界面高清速览（Visual Tour）

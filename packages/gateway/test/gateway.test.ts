@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AGENT_ENGINE_CATALOG,
   type AgentEngineId,
@@ -205,6 +205,7 @@ function setupGateway(withStaticDir = false): {
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   while (activeGateways.length > 0) {
     const gw = activeGateways.pop();
     if (gw) {
@@ -220,6 +221,27 @@ afterEach(async () => {
 });
 
 describe("@cyfsh/gateway — Zero-Trust Share Lifecycle & Security Guarantees", () => {
+  it("detects cloudflared from a configured executable or directory with spaces", async () => {
+    const dir = path.join(makeTempDir(), "custom cloudflared directory");
+    fs.mkdirSync(dir);
+    const executable = path.join(dir, process.platform === "win32" ? "cloudflared.exe" : "cloudflared");
+    // Node implements --version on all supported platforms, so no tunnel is needed for the probe.
+    fs.copyFileSync(process.execPath, executable);
+    if (process.platform !== "win32") fs.chmodSync(executable, 0o755);
+
+    for (const [configuredPath, available] of [
+      [executable, true],
+      [dir, true],
+      [path.join(dir, "missing executable"), false],
+    ] as const) {
+      vi.stubEnv("CYF_CLOUDFLARED_PATH", configuredPath);
+      const { gw } = setupGateway();
+      const response = await gw.app.request("/api/owner/network-info");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ cloudflaredAvailable: available });
+    }
+  });
+
   it("serves health and owner discovery endpoints accurately", async () => {
     const { gw } = setupGateway();
 

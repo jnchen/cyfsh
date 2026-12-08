@@ -117,6 +117,7 @@ export interface OwnerNetworkInfo {
   bindHostname?: string;
   port?: number;
   lanUrls: string[];
+  cloudflaredAvailable?: boolean;
 }
 
 export async function fetchOwnerNetworkInfo(): Promise<OwnerNetworkInfo> {
@@ -137,6 +138,7 @@ export async function fetchOwnerNetworkInfo(): Promise<OwnerNetworkInfo> {
         lanUrls: Array.isArray(raw.lanUrls)
           ? raw.lanUrls.filter((u): u is string => typeof u === "string")
           : [],
+        cloudflaredAvailable: raw.cloudflaredAvailable === true,
       };
     }
   } catch {
@@ -434,6 +436,21 @@ export function subscribeWatchtowerStream(
     closed = true;
     es.close();
   };
+}
+
+export async function startOwnerCloudflareTunnel(shareId: string): Promise<{ running: boolean; url: string | null }> {
+  const endpoint = `/api/owner/shares/${encodeURIComponent(shareId)}/tunnel`;
+  const start = () => requestJson<{ running: boolean; url: string | null }>(endpoint, { method: "POST", body: JSON.stringify({}) });
+  let result = await start();
+  for (let attempt = 0; attempt < 20 && result.running && !result.url; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    result = await start();
+  }
+  return result;
+}
+
+export async function stopOwnerCloudflareTunnel(shareId: string): Promise<void> {
+  await requestJson(`/api/owner/shares/${encodeURIComponent(shareId)}/tunnel`, { method: "DELETE" });
 }
 
 export async function revokeOwnerShare(shareId: string): Promise<WatchtowerSnapshot> {
